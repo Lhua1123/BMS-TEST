@@ -525,8 +525,24 @@ class BmsMonitorTab(QWidget):
         mode_row.addWidget(self.mode_combo, 1)
         conn_layout.addLayout(mode_row)
 
+        com_row = QHBoxLayout()
+        com_row.setSpacing(4)
+        com_lbl = QLabel("COM口:")
+        com_lbl.setFixedWidth(120)
+        com_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        com_row.addWidget(com_lbl)
+        com_row.addWidget(self._create_port_combo(), 1)
+
+        self.refresh_port_btn = QPushButton("刷新")
+        self.refresh_port_btn.setMinimumHeight(30)
+        # 全局按钮内边距较大（20px），这里收紧成与输入框相近的紧凑宽度
+        themed_qss(self.refresh_port_btn, lambda: "QPushButton { padding: 6px 12px; min-height: 26px; }")
+        self.refresh_port_btn.setToolTip("重新扫描串口（插上 485 接收器后点此刷新，无需重启软件）")
+        self.refresh_port_btn.clicked.connect(self._refresh_ports)
+        com_row.addWidget(self.refresh_port_btn)
+        conn_layout.addLayout(com_row)
+
         for label_text, widget in [
-            ("COM口:", self._create_port_combo()),
             ("波特率:", self._create_baud_combo()),
             ("从机地址:", self._create_slave_spin()),
             ("轮询间隔(秒):", self._create_interval_spin()),
@@ -679,6 +695,32 @@ class BmsMonitorTab(QWidget):
         self.port_combo.addItems(ModbusComm.list_available_ports())
         self.port_combo.setCurrentText("COM4")
         return self.port_combo
+
+    def _refresh_ports(self):
+        """重新扫描串口列表（保留当前选中项；设备已拔出则退回默认 COM4/首个可用口）"""
+        current = self.port_combo.currentText()
+        # 下拉框里现有的项就是上一次扫描的结果，用它对比就能找出新插入的设备
+        known = {self.port_combo.itemText(i) for i in range(self.port_combo.count())}
+        ports = ModbusComm.list_available_ports()
+        new_ports = [p for p in ports if p not in known]
+        self.port_combo.blockSignals(True)
+        self.port_combo.clear()
+        self.port_combo.addItems(ports)
+        if current in ports:
+            self.port_combo.setCurrentText(current)
+        elif "COM4" in ports:
+            self.port_combo.setCurrentText("COM4")
+        self.port_combo.blockSignals(False)
+        # 刷新结果反馈到按钮提示，避免用户点了看不到变化
+        self.refresh_port_btn.setToolTip(
+            f"已刷新，发现 {len(ports)} 个串口：{'、'.join(ports)}" if ports else "已刷新，未发现可用串口"
+        )
+        # 有新设备接入时弹窗告知，否则用户不知道多了哪个口
+        if new_ports:
+            QMessageBox.information(
+                self, "发现新串口",
+                f"检测到新串口：{'、'.join(new_ports)}\n\n已更新到 COM 口下拉列表。"
+            )
 
     def _create_baud_combo(self):
         self.baud_combo = QComboBox()

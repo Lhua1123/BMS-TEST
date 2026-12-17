@@ -6,6 +6,8 @@
 
 import json
 import logging
+import os
+import sys
 from dataclasses import dataclass, asdict
 from enum import Enum
 from pathlib import Path
@@ -197,8 +199,7 @@ class Settings:
     """全局设置管理器（纯Python版，无QObject依赖）"""
 
     def __init__(self, config_file: Optional[str] = None):
-        project_root = Path(__file__).parent.parent
-        self.config_file = config_file or str(project_root / "config" / "settings.json")
+        self.config_file = config_file or self._default_config_path()
         self.config_path = Path(self.config_file)
 
         # 默认配置
@@ -221,6 +222,10 @@ class Settings:
         self._inner_channel = 1
         self._outer_channel = 2
 
+        # 统一 CAN 设置：设备类型（can_driver.json 档案名，空=自动识别）与固件刷写通道
+        self._can_device_profile = ""
+        self._flash_channel = 1
+
         self._bms_address = BMSAddressConfig(
             nbcmu_address=BMSAddressConstants.DEFAULT_NBCMU_ADDRESS,
             sbcmu_address=BMSAddressConstants.DEFAULT_SBCMU_ADDRESS,
@@ -235,13 +240,7 @@ class Settings:
         )
 
         # 默认路径（相对于项目根目录）
-        self._paths = PathConfig(
-            inner_dbc_path=str(project_root / "resources" / "Ship_Two_5Cu12Pack_Matrix_Full_V1.91_20251207.dbc"),
-            outer_dbc_path=str(project_root / "resources" / "对外通讯信号清单_二级架构5簇_CAN_V1.61(1128).dbc"),
-            fault_excel_path=str(project_root / "resources" / "YTD-BMS-001 故障列表(CN-2)V1.0.xlsx"),
-            pid_excel_path=str(project_root / "resources" / "DIC.BMS参数-原始.xlsx"),
-            log_directory=str(project_root / "logs"),
-        )
+        self._paths = PathConfig(**self._default_path_values())
 
         # 其他设置
         self._auto_test_enabled = False
@@ -255,6 +254,20 @@ class Settings:
         # 加载保存的配置
         self.load()
 
+    def _default_config_path(self) -> str:
+        """默认配置文件位置。
+
+        打包后 __file__ 位于 PyInstaller 的 _MEIPASS 临时目录，配置写在那里退出即丢；
+        必须落到 exe 同目录（与 can_driver.json / protocol_user_config.json 一致）。
+        """
+        if getattr(sys, "frozen", False):
+            try:
+                from shared.utils import get_app_dir
+                return os.path.join(get_app_dir(), "settings.json")
+            except Exception:
+                pass
+        return str(Path(__file__).parent.parent / "config" / "settings.json")
+
     def on_config_changed(self, callback):
         """注册配置变更回调"""
         self._change_callbacks.append(callback)
@@ -267,6 +280,17 @@ class Settings:
             except Exception:
                 pass
 
+    def _default_path_values(self) -> Dict[str, str]:
+        """项目内默认路径（基于项目根目录，随目录整体搬迁仍然有效）"""
+        project_root = Path(__file__).parent.parent
+        return {
+            "inner_dbc_path": str(project_root / "resources" / "Ship_Two_5Cu12Pack_Matrix_Full_V1.91_20251207.dbc"),
+            "outer_dbc_path": str(project_root / "resources" / "对外通讯信号清单_二级架构5簇_CAN_V1.61(1128).dbc"),
+            "fault_excel_path": str(project_root / "resources" / "YTD-BMS-001 故障列表(CN-2)V1.0.xlsx"),
+            "pid_excel_path": str(project_root / "resources" / "DIC.BMS参数-原始.xlsx"),
+            "log_directory": str(project_root / "logs"),
+        }
+
     def _resolve_paths(self):
         """将路径配置中的相对路径解析为基于项目根目录的绝对路径"""
         project_root = Path(__file__).parent.parent
@@ -277,6 +301,78 @@ class Settings:
             p = Path(val)
             if not p.is_absolute():
                 setattr(self._paths, field, str(project_root / p))
+
+    def _repair_paths(self) -> bool:
+        """修复失效路径。
+
+        settings.json 里可能残留项目搬迁前的旧绝对路径（例如
+        D:\\01.Lwq\\01.Lwq\\BMS测试\\...）。这类路径在文件被移动后必然失效。
+        这里按下列顺序自动纠正：
+            1. 原路径有效 -> 不动
+            2. 同名文件存在于项目 resources/ 下 -> 改指该项目内副本
+            3. 回落到项目内默认路径
+        日志目录失效时回落到项目根目录下的 logs。
+
+        Returns:
+            True 表示至少修复了一个字段
+        """
+        project_root = Path(__file__).parent.parent
+        resources_dir = project_root / "resources"
+        defaults = self._default_path_values()
+        changed = False
+
+        for field, default_val in defaults.items():
+            current = getattr(self._paths, field)
+            p = Path(current)
+
+            if field == "log_directory":
+                if p.exists():
+                    continue
+                # 父目录都不存在说明是旧机器的目录结构，回落到项目内 logs
+                target = p if p.parent.exists() else Path(default_val)
+                try:
+                    target.mkdir(parents=True, exist_ok=True)
+                except Exception as err:
+                    logger.warning("日志目录创建失败 %s: %s", target, err)
+                    continue
+                if str(target) != current:
+                    logger.warning("日志目录失效，回落到: %s", target)
+                    setattr(self._paths, field, str(target))
+                    changed = True
+                continue
+
+            if p.exists():
+                continue
+
+            # 同名文件在项目 resources/ 下 -> 直接改指过去
+            candidate = resources_dir / p.name
+            if candidate.exists():
+                logger.warning("路径失效，自动回落到项目内资源: %s -> %s", p, candidate)
+                setattr(self._paths, field, str(candidate))
+                changed = True
+                continue
+
+            # 最后回落到默认路径
+            if Path(default_val).exists():
+                logger.warning("路径失效，回落到默认路径: %s -> %s", p, default_val)
+                setattr(self._paths, field, default_val)
+                changed = True
+            else:
+                logger.error("路径失效且默认路径也不存在: %s", p)
+
+        return changed
+
+    def _paths_to_dict(self) -> Dict[str, str]:
+        """导出路径配置：项目内路径写成相对路径，保证项目整体搬迁后配置仍然可用"""
+        project_root = Path(__file__).parent.parent
+        result: Dict[str, str] = {}
+        for field, val in self._paths.to_dict().items():
+            try:
+                result[field] = Path(val).relative_to(project_root).as_posix()
+            except ValueError:
+                # 项目外的自定义路径保持绝对路径
+                result[field] = val
+        return result
 
     def load(self) -> bool:
         """从文件加载配置"""
@@ -341,6 +437,23 @@ class Settings:
                 self._inner_channel = 1
                 self._outer_channel = 2
 
+            # 统一 CAN 设置：设备类型（空=自动识别）与固件刷写通道
+            profile = data.get(ConfigKeys.CAN_DEVICE_PROFILE)
+            if isinstance(profile, str):
+                self._can_device_profile = profile.strip()
+            flash_channel = data.get(ConfigKeys.FLASH_CHANNEL)
+            if flash_channel in (1, 2):
+                self._flash_channel = int(flash_channel)
+
+            # 最后统一处理：旧配置/项目搬迁后残留的失效绝对路径，自动纠正并回写。
+            # 必须放在所有配置项读入之后，否则回写会用默认值覆盖尚未加载的项。
+            try:
+                if self._repair_paths():
+                    logger.info("检测到失效路径并已自动修复，回写配置文件")
+                    self.save()
+            except Exception as repair_err:
+                logger.warning(f"路径自动修复失败: {repair_err}")
+
             logger.info(f"从 {self.config_path} 加载配置成功")
             self._notify_changed()
             return True
@@ -362,13 +475,15 @@ class Settings:
                 ConfigKeys.CHANNEL2_PARAMS: self._can_configs[2].to_dict() if 2 in self._can_configs else {},
                 "bms_address": self._bms_address.to_dict(),
                 "timing": self._timing.to_dict(),
-                "paths": self._paths.to_dict(),
+                "paths": self._paths_to_dict(),
                 ConfigKeys.AUTO_TEST_ENABLED: self._auto_test_enabled,
                 ConfigKeys.AUTO_CLEAR_FAULTS: self._auto_clear_faults,
                 ConfigKeys.MAX_CLEAR_RETRIES: self._max_clear_retries,
                 ConfigKeys.TEST_TIMEOUT_SEC: self._test_timeout_sec,
                 ConfigKeys.INNER_CHANNEL: self._inner_channel,
                 ConfigKeys.OUTER_CHANNEL: self._outer_channel,
+                ConfigKeys.CAN_DEVICE_PROFILE: self._can_device_profile,
+                ConfigKeys.FLASH_CHANNEL: self._flash_channel,
             }
 
             with open(self.config_path, 'w', encoding='utf-8') as f:
@@ -448,6 +563,31 @@ class Settings:
         elif channel == self._outer_channel:
             return 'outer'
         return 'unknown'
+
+    # 统一 CAN 设置（设备类型 / 通道波特率 / 固件刷写通道）
+    def get_can_device_profile(self) -> str:
+        """选定的 CAN 盒驱动档案名；空串表示自动识别（按 can_driver.json 顺序尝试）"""
+        return self._can_device_profile
+
+    def get_flash_channel(self) -> int:
+        """固件刷写使用的物理通道（1 或 2）"""
+        return self._flash_channel
+
+    def update_can_settings(self, device_profile: Optional[str] = None,
+                            baud_rates: Optional[Dict[int, BaudRate]] = None,
+                            flash_channel: Optional[int] = None) -> bool:
+        """统一 CAN 设置一次写入并落盘，只通知一次（避免各页面重复重连）"""
+        if device_profile is not None:
+            self._can_device_profile = str(device_profile).strip()
+        for channel, baud in (baud_rates or {}).items():
+            config = self._can_configs.get(channel)
+            if config is not None and isinstance(baud, BaudRate):
+                config.baud_rate = baud
+        if flash_channel in (1, 2):
+            self._flash_channel = int(flash_channel)
+        ok = self.save()
+        self._notify_changed()
+        return ok
 
     # BMS地址相关方法
     def get_bms_address_config(self) -> BMSAddressConfig:

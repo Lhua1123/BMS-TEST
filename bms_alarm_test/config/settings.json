@@ -23,11 +23,11 @@
     "repeat_interval_ms": 200.0
   },
   "paths": {
-    "inner_dbc_path": "D:\\01.Lwq\\01.Lwq\\BMS测试\\BMS测试-整合版\\bms_alarm_test\\resources\\Ship_Two_5Cu12Pack_Matrix_Full_V1.91_20251207.dbc",
-    "outer_dbc_path": "D:\\01.Lwq\\01.Lwq\\BMS测试\\BMS测试-整合版\\bms_alarm_test\\resources\\对外通讯信号清单_二级架构5簇_CAN_V1.61(1128).dbc",
-    "fault_excel_path": "D:\\01.Lwq\\01.Lwq\\BMS测试\\BMS测试-整合版\\bms_alarm_test\\resources\\YTD-BMS-001 故障列表(CN-2)V1.0.xlsx",
-    "pid_excel_path": "D:\\01.Lwq\\01.Lwq\\BMS测试\\BMS测试-整合版\\bms_alarm_test\\resources\\DIC.BMS参数-原始.xlsx",
-    "log_directory": "D:\\01.Lwq\\01.Lwq\\BMS测试\\BMS测试-整合版\\bms_alarm_test\\logs"
+    "inner_dbc_path": "resources/Ship_Two_5Cu12Pack_Matrix_Full_V1.91_20251207.dbc",
+    "outer_dbc_path": "resources/对外通讯信号清单_二级架构5簇_CAN_V1.61(1128).dbc",
+    "fault_excel_path": "resources/YTD-BMS-001 故障列表(CN-2)V1.0.xlsx",
+    "pid_excel_path": "resources/DIC.BMS参数-原始.xlsx",
+    "log_directory": "logs"
   },
   "auto_test_enabled": false,
   "auto_clear_faults": true,

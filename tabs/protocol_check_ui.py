@@ -18,12 +18,19 @@ from PyQt5.QtWidgets import (
 
 from bms_alarm_test.ui.panel_style import LeftAlignDelegate, btn_neutral
 from shared.style import COLORS, themed_qss
+from shared.table_style import (
+    TABLE_FONT_FAMILY,
+    TABLE_FONT_POINT_SIZE,
+    apply_table_baseline,
+    fit_header_widths,
+    set_row_selection,
+)
 
 # ── 全 Tab 统一字体标尺（与 main.py 一致：Microsoft YaHei 10pt）──
 # 正文/按钮/表体/表头 同为 10pt，仅用加粗区分层级；提示用 9pt。
-PT_BODY = 10
+PT_BODY = TABLE_FONT_POINT_SIZE
 PT_SMALL = 9
-FONT_FAMILY = "Microsoft YaHei"
+FONT_FAMILY = TABLE_FONT_FAMILY
 FONT_MONO_FAMILY = "Consolas"
 
 FONT_BODY = QFont(FONT_FAMILY, PT_BODY)
@@ -185,15 +192,18 @@ def apply_table_font(table: QTableWidget):
     hh = table.horizontalHeader()
     hh.setFont(FONT_BODY_BOLD)
     hh.setDefaultAlignment(Qt.AlignCenter)
-    table.verticalHeader().setDefaultSectionSize(28)
-    hh.setMinimumHeight(30)
+    apply_table_baseline(table)
 
 
-def style_table(table: QTableWidget, min_h: int = 120):
+def style_table(
+    table: QTableWidget,
+    min_h: int = 120,
+    *,
+    extended_selection: bool = False,
+):
     table.setAlternatingRowColors(True)
     table.setSortingEnabled(False)
-    table.setSelectionBehavior(QAbstractItemView.SelectRows)
-    table.setSelectionMode(QAbstractItemView.SingleSelection)
+    set_row_selection(table, extended=extended_selection)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -209,7 +219,7 @@ def hex_col_width(texts, font: QFont, minimum: int = 96) -> int:
     for t in texts:
         if not t:
             continue
-        w = max(w, fm.horizontalAdvance(str(t)) + 22)
+        w = max(w, fm.horizontalAdvance(str(t)) + 28)
     return w
 
 
@@ -259,20 +269,20 @@ def layout_msg_table(table: QTableWidget):
     h = table.horizontalHeader()
     h.setMinimumSectionSize(48)
     h.setSectionResizeMode(QHeaderView.Interactive)
-    table.setColumnWidth(0, 104)
-    table.setColumnWidth(1, 96)
-    table.setColumnWidth(2, 200)
-    table.setColumnWidth(3, 84)   # 期望DLC
-    table.setColumnWidth(4, 88)   # 必须出现
-    table.setColumnWidth(5, 80)   # 信号数
-    table.setColumnWidth(6, 140)
+    table.setColumnWidth(0, 112)  # 总线ID
+    table.setColumnWidth(1, 230)  # 名称
+    table.setColumnWidth(2, 100)  # 期望DLC
+    table.setColumnWidth(3, 96)   # 必须出现
+    table.setColumnWidth(4, 80)   # 信号数
+    table.setColumnWidth(5, 160)  # 备注
     h.setSectionResizeMode(0, QHeaderView.Fixed)
-    h.setSectionResizeMode(1, QHeaderView.Fixed)
+    h.setSectionResizeMode(1, QHeaderView.Interactive)
+    h.setSectionResizeMode(2, QHeaderView.Fixed)
     h.setSectionResizeMode(3, QHeaderView.Fixed)
     h.setSectionResizeMode(4, QHeaderView.Fixed)
-    h.setSectionResizeMode(5, QHeaderView.Fixed)
-    h.setSectionResizeMode(6, QHeaderView.Stretch)
-    align_table(table, left_cols=(2, 6))  # 名称 / 备注
+    h.setSectionResizeMode(5, QHeaderView.Stretch)
+    align_table(table, left_cols=(1, 5))  # 名称 / 备注
+    fit_header_widths(table)
 
 
 def layout_sig_table(table: QTableWidget):
@@ -288,6 +298,7 @@ def layout_sig_table(table: QTableWidget):
     table.setColumnWidth(7, 70)
     h.setSectionResizeMode(8, QHeaderView.Stretch)  # 备注
     align_table(table, left_cols=(0, 8))  # 信号名 / 备注
+    fit_header_widths(table)
 
 
 def layout_right_table(table: QTableWidget):
@@ -301,6 +312,7 @@ def layout_right_table(table: QTableWidget):
     h.setSectionResizeMode(3, QHeaderView.Stretch)  # 数据
     h.setSectionResizeMode(6, QHeaderView.Stretch)  # 备注
     align_table(table, left_cols=(3, 6))  # 数据 / 备注
+    fit_header_widths(table)
 
 
 def paint_level(item, ci: int, level):

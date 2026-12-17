@@ -67,6 +67,13 @@ def _is_alarm_like_name(sig_name: str) -> bool:
     return any(k in sig_name for k in keys)
 
 
+def _is_numeric_field_name(sig_name: str) -> bool:
+    """数量/编码类信号本身是数值（如「组当前报警数量」「故障码」），不挂报警等级枚举"""
+    if any(k in sig_name for k in ('数量', '个数', '计数', '总数', '次数')):
+        return True
+    return sig_name.endswith('码')
+
+
 def _is_fault_style_name(sig_name: str) -> bool:
     """1-bit 时用「正常/故障」而非「正常/报警」：名含故障且不以报警为主"""
     if '故障' not in sig_name:
@@ -91,6 +98,13 @@ def _assign_signal_enum(sig_name: str, description: str, bit_length: int,
     # 接触器/继电器独立枚举
     if _is_relay_alarm_name(sig_name):
         return RELAY_FAULT_ENUM
+
+    # 数量/编码类信号：纯数值显示，只有描述里写了完整枚举才用
+    if _is_numeric_field_name(sig_name):
+        parsed = _parse_enum_from_desc(description)
+        if parsed and len(parsed) >= 2:
+            return parsed
+        return None
 
     alarm_like = _is_alarm_like_name(sig_name)
 

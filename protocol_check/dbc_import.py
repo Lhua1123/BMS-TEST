@@ -55,17 +55,18 @@ def parse_dbc_file(path: str, map_id: bool = True) -> Tuple[TemplateBook, List[s
             dlc = int(m.group(3))
             node = m.group(4).strip()
             bus_id = dbc_id_to_bus_id(dbc_id) if map_id else dbc_id
-            note = f"DBC:{dbc_id:X}"
-            if map_id and bus_id != dbc_id:
-                note += f"→BUS:{bus_id:X}"
+            note_parts = []
             if node:
-                note += f" node={node}"
+                note_parts.append(f"node={node}")
+            note_parts.append("DBC导入")
+            note = " · ".join(note_parts)
             current = MessageTemplate(
                 msg_id=bus_id,
                 name=name,
                 expected_dlc=dlc if dlc > 0 else 8,
                 required=False,
                 note=note,
+                origin="dbc",
             )
             current_dbc_id = dbc_id
             # 同 bus_id 冲突时覆盖并提示

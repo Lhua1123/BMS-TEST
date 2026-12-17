@@ -7,14 +7,13 @@ from protocol_check.models import (
     CanFrame,
     CheckIssue,
     CheckResult,
+    MessageTemplate,
     SignalTemplate,
     TemplateBook,
 )
 
 # 右侧实报列表最多保留的帧数（避免超大日志撑爆 UI）
 UI_FRAME_LIMIT = 2000
-# 每个异常类别最多展示的条目
-ISSUE_SAMPLE_LIMIT = 50
 
 
 def _is_motorola(sig: SignalTemplate) -> bool:
@@ -145,6 +144,10 @@ def verify_frames(
     id_signal_fail: Dict[int, set] = defaultdict(set)
     id_signal_fail_msg: Dict[int, List[str]] = defaultdict(list)
     id_decoded_sample: Dict[int, str] = {}
+    id_decoded_values: Dict[int, List[str]] = defaultdict(list)
+    observed_template_ids = set()
+    signal_shape_cache: Dict[tuple, Optional[str]] = {}
+    signal_decode_cache: Dict[tuple, str] = {}
 
     for fr in frames:
         result.frames_total += 1
@@ -160,31 +163,33 @@ def verify_frames(
         if msg_tpl is None:
             continue
 
+        observed_template_ids.add(aid)
         result.matched_frames += 1
-        dlc_issues: List[str] = []
-        if msg_tpl.expected_dlc is not None and fr.dlc != msg_tpl.expected_dlc:
-            # 仅对首帧统计 DLC 问题，避免刷屏；统计里仍累计
-            pass
 
         if msg_tpl.signals:
-            parts = []
-            any_fail = False
-            for sig in msg_tpl.signals:
-                reason = _check_signal_on_frame(fr, sig)
-                if reason:
-                    any_fail = True
-                    key = f"{sig.name}:{sig.start_bit}+{sig.length}"
-                    if key not in id_signal_fail[aid]:
-                        id_signal_fail[aid].add(key)
-                        id_signal_fail_msg[aid].append(reason)
-                else:
-                    raw = _extract_signal_raw(fr.data[: fr.dlc], sig)
-                    phys = _to_physical(raw, sig) if raw is not None else None
-                    if raw is not None:
+            for sig_index, sig in enumerate(msg_tpl.signals):
+                key = f"{sig.name}:{sig.start_bit}+{sig.length}"
+                shape_key = (aid, sig_index, fr.dlc, min(len(fr.data), fr.dlc))
+                if shape_key not in signal_shape_cache:
+                    reason = _check_signal_on_frame(fr, sig)
+                    signal_shape_cache[shape_key] = reason
+                    if reason:
+                        if key not in id_signal_fail[aid]:
+                            id_signal_fail[aid].add(key)
+                            id_signal_fail_msg[aid].append(reason)
+                    else:
+                        raw = _extract_signal_raw(fr.data[: fr.dlc], sig)
+                        phys = _to_physical(raw, sig)
                         unit = sig.unit or ""
-                        parts.append(f"{sig.name}={phys:g}{unit}")
-            if parts and aid not in id_decoded_sample:
-                id_decoded_sample[aid] = ", ".join(parts[:8])
+                        signal_decode_cache[shape_key] = f"{sig.name}={phys:g}{unit}"
+                elif signal_shape_cache[shape_key] is not None:
+                    continue
+
+                decode_text = signal_decode_cache.get(shape_key)
+                if decode_text and decode_text not in id_decoded_values[aid]:
+                    if len(id_decoded_values[aid]) < 8:
+                        id_decoded_values[aid].append(decode_text)
+                        id_decoded_sample[aid] = ", ".join(id_decoded_values[aid])
 
     result.unique_ids = len(id_count)
     result.id_stats = {}
@@ -193,6 +198,16 @@ def verify_frames(
         main_dlc = dlc_counter.most_common(1)[0][0] if dlc_counter else 0
         fr0 = id_first_frame[aid]
         tpl = template.messages.get(aid)
+        expected_dlc = tpl.expected_dlc if tpl else None
+        mismatch_frames = 0
+        if tpl is not None and expected_dlc is not None:
+            mismatch_frames = sum(
+                n for dlc, n in dlc_counter.items() if dlc != expected_dlc
+            )
+        match_frames = cnt - mismatch_frames
+        dlc_issue = None
+        if mismatch_frames:
+            dlc_issue = "warn" if match_frames > mismatch_frames else "error"
         result.id_stats[aid] = {
             "count": cnt,
             "dlc": main_dlc,
@@ -200,15 +215,15 @@ def verify_frames(
             "first_data": fr0.data_hex,
             "in_template": tpl is not None,
             "name": tpl.name if tpl else "",
-            "expected_dlc": tpl.expected_dlc if tpl else None,
+            "expected_dlc": expected_dlc,
             "required": tpl.required if tpl else False,
+            "dlc_issue": dlc_issue,
+            "dlc_mismatch_frames": mismatch_frames,
             "decoded_sample": id_decoded_sample.get(aid, ""),
             "signal_fail": list(id_signal_fail.get(aid, [])),
         }
 
     # ── 异常汇总 ──
-    issue_budget = {"unexpected_id": 0, "missing_id": 0, "dlc_mismatch": 0, "signal_decode": 0}
-
     for aid in sorted(id_count.keys()):
         cnt = id_count[aid]
         fr0 = id_first_frame[aid]
@@ -216,49 +231,42 @@ def verify_frames(
         id_hex = f"{aid:X}"
 
         if tpl is None:
-            issue_budget["unexpected_id"] += 1
-            detail = "模板中未定义该报文 ID"
-            if issue_budget["unexpected_id"] > ISSUE_SAMPLE_LIMIT:
-                detail = "(异常列表截断，统计仍计入)"
             result.issues.append(
                 CheckIssue(
                     level="error",
                     category="unexpected_id",
                     msg_id_hex=id_hex,
                     message=f"协议外 ID 0x{id_hex}（出现 {cnt} 次）",
-                    detail=detail,
+                    detail="模板中未定义该报文 ID",
                     sample=fr0.data_hex,
                 )
             )
             continue
 
         # DLC
-        if tpl.expected_dlc is not None:
-            main_dlc = id_dlc[aid].most_common(1)[0][0] if id_dlc[aid] else -1
-            if main_dlc != tpl.expected_dlc:
-                result.issues.append(
-                    CheckIssue(
-                        level="error",
-                        category="dlc_mismatch",
-                        msg_id_hex=id_hex,
-                        message=(
-                            f"0x{id_hex} {tpl.name} DLC不符: 实报={main_dlc} 协议={tpl.expected_dlc}"
-                        ),
-                        detail=f"DLC分布={dict(id_dlc[aid])}",
-                        sample=fr0.data_hex,
-                    )
+        if tpl.expected_dlc is not None and result.id_stats[aid]["dlc_mismatch_frames"]:
+            mismatch_frames = result.id_stats[aid]["dlc_mismatch_frames"]
+            match_frames = cnt - mismatch_frames
+            if match_frames == 0:
+                message = (
+                    f"0x{id_hex} {tpl.name} DLC不符: "
+                    f"{mismatch_frames}/{cnt} 帧异常，期望={tpl.expected_dlc}"
                 )
-            elif len(id_dlc[aid]) > 1:
-                result.issues.append(
-                    CheckIssue(
-                        level="warn",
-                        category="dlc_mismatch",
-                        msg_id_hex=id_hex,
-                        message=f"0x{id_hex} {tpl.name} DLC不唯一: {dict(id_dlc[aid])}",
-                        detail="多数帧正确，但存在混合长度",
-                        sample=fr0.data_hex,
-                    )
+            else:
+                message = (
+                    f"0x{id_hex} {tpl.name} DLC异常: "
+                    f"{mismatch_frames}/{cnt} 帧不符，期望={tpl.expected_dlc}"
                 )
+            result.issues.append(
+                CheckIssue(
+                    level=result.id_stats[aid]["dlc_issue"] or "error",
+                    category="dlc_mismatch",
+                    msg_id_hex=id_hex,
+                    message=message,
+                    detail=f"DLC分布={dict(id_dlc[aid])}",
+                    sample=fr0.data_hex,
+                )
+            )
 
         # 信号
         for reason in id_signal_fail_msg.get(aid, []):
@@ -273,23 +281,70 @@ def verify_frames(
                 )
             )
 
-    for aid, tpl in template.messages.items():
-        if not tpl.required:
+    optional_missing: List[MessageTemplate] = []
+    for aid, tpl in sorted(template.messages.items()):
+        if aid in id_count:
             continue
-        if aid not in id_count:
-            id_hex = f"{aid:X}"
-            result.issues.append(
-                CheckIssue(
-                    level="error",
-                    category="missing_id",
-                    msg_id_hex=id_hex,
-                    message=f"缺失报文 0x{id_hex} {tpl.name}",
-                    detail="模板标记为必须出现，但日志/采集未见",
-                )
+        if not tpl.required:
+            optional_missing.append(tpl)
+            continue
+        id_hex = f"{aid:X}"
+        result.issues.append(
+            CheckIssue(
+                level="error",
+                category="missing_id",
+                msg_id_hex=id_hex,
+                message=f"缺失报文 0x{id_hex} {tpl.name}",
+                detail="模板标记为必须出现，但日志/采集未见",
             )
+        )
+
+    if optional_missing:
+        preview = ", ".join(f"0x{m.msg_id:X}" for m in optional_missing[:12])
+        if len(optional_missing) > 12:
+            preview += f" 等 {len(optional_missing)} 条"
+        result.issues.append(
+            CheckIssue(
+                level="warn",
+                category="optional_missing",
+                msg_id_hex="-",
+                message=f"模板中有 {len(optional_missing)} 条非必须报文未出现",
+                detail=f"未出现：{preview}",
+            )
+        )
+
+    protocol_messages = [
+        msg for msg in template.messages.values() if msg.is_protocol_definition
+    ]
+    protocol_seen = [
+        msg for msg in protocol_messages if msg.msg_id in observed_template_ids
+    ]
+    if protocol_messages and not protocol_seen:
+        result.issues.append(
+            CheckIssue(
+                level="error",
+                category="template_match",
+                msg_id_hex="-",
+                message=(
+                    f"实报中未出现任何协议模板报文（0/{len(protocol_messages)}）"
+                ),
+                detail=(
+                    "请检查 ID 映射、模板与报文来源；"
+                    "按实报补充的可选 ID 不计为协议模板命中"
+                ),
+            )
+        )
 
     # 稳定排序：error 在前，同级按类别
     level_rank = {"error": 0, "warn": 1, "info": 2}
-    cat_rank = {"missing_id": 0, "unexpected_id": 1, "dlc_mismatch": 2, "signal_decode": 3, "template": 4}
+    cat_rank = {
+        "template_match": 0,
+        "missing_id": 1,
+        "optional_missing": 2,
+        "unexpected_id": 3,
+        "dlc_mismatch": 4,
+        "signal_decode": 5,
+        "template": 6,
+    }
     result.issues.sort(key=lambda x: (level_rank.get(x.level, 9), cat_rank.get(x.category, 9), x.msg_id_hex))
     return result

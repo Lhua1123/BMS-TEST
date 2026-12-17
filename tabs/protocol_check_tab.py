@@ -1,6 +1,6 @@
 """协议核对 Tab：三步核对流程（① 核对标准 → ② 实报来源 → ③ 开始核对）
 
-打开界面按左→右走完就能出结果；模板编辑、实时采集、报文明细都是次级入口。
+打开界面按左→右走完就能出结果；模板编辑与实时采集是次级入口，核对结果和报文明细左右并列。
 """
 
 import logging
@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMessageBox,
     QSizePolicy,
+    QSplitter,
     QTableWidget,
     QTextEdit,
     QToolButton,
@@ -32,6 +33,7 @@ from protocol_check.log_parser import load_log_file
 from protocol_check.models import CanFrame, CheckResult, TemplateBook
 from protocol_check.zlg_live import LiveCanCollector
 from shared.style import COLORS, on_theme_changed, themed_qss
+from shared.table_style import fit_header_widths
 from tabs.protocol_check_ui import (
     FONT_BODY,
     FONT_BODY_BOLD,
@@ -71,6 +73,15 @@ ProtocolCheckTab {{
     font-family: '{FONT_FAMILY}', 'Segoe UI', sans-serif;
     font-size: {PT_BODY}pt;
     color: {COLORS['text']};
+}}
+QSplitter#resultSplitter::handle {{
+    background: {COLORS['border']};
+}}
+QSplitter#resultSplitter::handle:horizontal {{
+    width: 6px;
+}}
+QSplitter#resultSplitter::handle:hover {{
+    background: {COLORS['accent']};
 }}
 """ + common_qss()
 
@@ -152,13 +163,13 @@ class ProtocolCheckTab(QWidget):
         self._template_path: str = ""
         self._offline_frames: List[CanFrame] = []
         self._live_frames: List[CanFrame] = []
-        self._live_log_name: str = ""
+        self._offline_log_path: str = ""
         self._collector_running = False
         self._result: Optional[CheckResult] = None
+        self._stale_reason: str = ""
         self._collector = LiveCanCollector()
         self._load_thread: Optional[_LoadLogThread] = None
         self._template_dialog = None
-        self._detail_expanded_once = False
         self._live_timer = QTimer(self)
         self._live_timer.setInterval(1000)
         self._live_timer.timeout.connect(self._on_live_tick)
@@ -169,6 +180,25 @@ class ProtocolCheckTab(QWidget):
     def _on_theme_changed(self):
         if hasattr(self, 'tbl_right'):
             repaint_levels(self.tbl_right)
+
+    def _invalidate_result(self, reason: str = "", force: bool = False):
+        if self._result is None and not force:
+            return
+        self._result = None
+        self._stale_reason = reason
+        if hasattr(self, "lbl_stats"):
+            self.lbl_stats.setText(reason or "尚未核对 — 从左侧 ①②③ 走完即可")
+        if hasattr(self, "txt_issues"):
+            self.txt_issues.clear()
+        if hasattr(self, "lbl_right_status"):
+            self.lbl_right_status.setText("尚未核对")
+        if hasattr(self, "tbl_right"):
+            self._refresh_right_table()
+        if hasattr(self, "card3"):
+            self._refresh_source_status()
+
+    def _on_source_changed(self, *_args):
+        self._invalidate_result("报文来源已切换，请重新核对")
 
     # ───────── UI ─────────
     def _init_ui(self):
@@ -200,7 +230,7 @@ class ProtocolCheckTab(QWidget):
         self.cmb_source = QComboBox()
         self.cmb_source.addItems([_SRC_OFFLINE, _SRC_LIVE])
         self.cmb_source.setToolTip("「开始核对」时用哪份报文")
-        self.cmb_source.currentIndexChanged.connect(self._refresh_source_status)
+        self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
         src_row.addWidget(self.cmb_source, 1)
         self.card2.actions.addLayout(src_row)
 
@@ -278,13 +308,21 @@ class ProtocolCheckTab(QWidget):
         return panel
 
     def _build_result_panel(self) -> QWidget:
-        grp = QGroupBox("核对结果")
-        lay = QVBoxLayout(grp)
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setObjectName("resultSplitter")
+        splitter.setHandleWidth(6)
+        splitter.setChildrenCollapsible(False)
+        splitter.setOpaqueResize(True)
+
+        result_grp = QGroupBox("核对结果")
+        result_grp.setMinimumWidth(320)
+        lay = QVBoxLayout(result_grp)
         lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(4)
+        lay.setSpacing(6)
 
         self.lbl_stats = QLabel("尚未核对 — 从左侧 ①②③ 走完即可")
         self.lbl_stats.setFont(FONT_BODY_BOLD)
+        self.lbl_stats.setWordWrap(True)
         themed_qss(self.lbl_stats, lambda: (
             f"color: {COLORS['text']}; background: transparent; border: none;"
             f"font-family: '{FONT_FAMILY}'; font-size: {PT_BODY}pt; font-weight: bold;"
@@ -295,33 +333,26 @@ class ProtocolCheckTab(QWidget):
         self.txt_issues.setReadOnly(True)
         self.txt_issues.setFont(FONT_MONO)
         self.txt_issues.setPlaceholderText("点上方「开始核对」，此处列出异常与警告")
-        lay.addWidget(self.txt_issues, 3)
+        lay.addWidget(self.txt_issues, 1)
 
-        drawer = self._build_detail_drawer()
-        lay.addWidget(drawer, 2)
-        return grp
+        detail_grp = self._build_detail_drawer()
+        detail_grp.setMinimumWidth(420)
+        splitter.addWidget(result_grp)
+        splitter.addWidget(detail_grp)
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 7)
+        splitter.setSizes([560, 780])
+        return splitter
 
     def _build_detail_drawer(self) -> QWidget:
-        """报文明细抽屉：标题行常驻，表格默认收起"""
-        wrap = QWidget()
+        """报文明细窗口：与核对结果左右并列，分隔条可拖动。"""
+        wrap = QGroupBox("报文明细")
         lay = QVBoxLayout(wrap)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
 
         head = QHBoxLayout()
         head.setSpacing(6)
-        self.btn_detail = QToolButton()
-        self.btn_detail.setText("报文明细 ▾")
-        self.btn_detail.setCheckable(True)
-        self.btn_detail.setCursor(Qt.PointingHandCursor)
-        themed_qss(self.btn_detail, lambda: (
-            f"QToolButton {{ color: {COLORS['accent']}; background: transparent;"
-            f" border: none; padding: 2px 6px; font-family: '{FONT_FAMILY}';"
-            f" font-size: {PT_BODY}pt; font-weight: bold; text-align: left; }}"
-            f"QToolButton:hover {{ color: {COLORS['accent_hover']}; }}"
-        ))
-        self.btn_detail.toggled.connect(self._toggle_detail_drawer)
-        head.addWidget(self.btn_detail)
         head.addWidget(QLabel("视图"))
         self.cmb_right_view = QComboBox()
         self.cmb_right_view.addItems(["按ID统计", "帧明细(截断)"])
@@ -335,19 +366,15 @@ class ProtocolCheckTab(QWidget):
         self.tbl_right = QTableWidget(0, len(RIGHT_COL))
         self.tbl_right.setHorizontalHeaderLabels(RIGHT_COL)
         style_table(self.tbl_right, min_h=160)
+        self.tbl_right.setAlternatingRowColors(False)
         self.tbl_right.setSortingEnabled(True)
         layout_right_table(self.tbl_right)
         lay.addWidget(self.tbl_right, 1)
-        self.tbl_right.hide()
         return wrap
 
     def _toggle_live_panel(self, checked: bool):
         self._live_panel.setVisible(checked)
         self.btn_live_toggle.setText("实时采集 ▴" if checked else "实时采集 ▾")
-
-    def _toggle_detail_drawer(self, checked: bool):
-        self.tbl_right.setVisible(checked)
-        self.btn_detail.setText("报文明细 ▴" if checked else "报文明细 ▾")
 
     # ───────── 状态行 ─────────
     def _refresh_source_status(self, *_args):
@@ -357,15 +384,16 @@ class ProtocolCheckTab(QWidget):
             self.card1.set_status("未加载模板")
         else:
             sig_total = sum(len(m.signals) for m in book.messages.values())
+            required_total = sum(1 for m in book.messages.values() if m.required)
             name = os.path.basename(self._template_path) if self._template_path else "-"
             self.card1.set_status(
-                f"✓ {book.message_count} 条报文 / {sig_total} 个信号\n{name}",
+                f"✓ {book.message_count} 条报文（必须 {required_total}） / {sig_total} 个信号\n{name}",
                 self._template_path or "-",
             )
 
         # ② 实报来源：两行都显示，「来源」下拉只决定核对用哪份
         off = self._offline_frames
-        off_name = os.path.basename(self._live_log_name) if self._live_log_name else "未导入"
+        off_name = os.path.basename(self._offline_log_path) if self._offline_log_path else "未导入"
         if self._collector_running:
             ch = self.cmb_channel.currentText()
             baud = self.cmb_baud.currentText()
@@ -382,6 +410,8 @@ class ProtocolCheckTab(QWidget):
         r = self._result
         if r:
             self.card3.set_status(f"已核对 · 异常 {r.error_count} · 警告 {r.warn_count}")
+        elif self._stale_reason:
+            self.card3.set_status("需重新核对", self._stale_reason)
         else:
             self.card3.set_status("尚未核对")
 
@@ -404,7 +434,9 @@ class ProtocolCheckTab(QWidget):
         self._refresh_template_ui()
 
     def _load_template_from_path(self, path: str):
-        self._template = load_template_excel(path)
+        book = load_template_excel(path)
+        self._invalidate_result("模板已更改，请重新核对")
+        self._template = book
         self._template_path = path
         self._refresh_template_ui()
 
@@ -420,6 +452,7 @@ class ProtocolCheckTab(QWidget):
         self._template_dialog = dlg
         try:
             if dlg.exec_() == QDialog.Accepted:
+                self._invalidate_result("模板已更改，请重新核对")
                 self._template = dlg.book
                 self._template_path = dlg.book_path
                 self._refresh_template_ui()
@@ -444,10 +477,13 @@ class ProtocolCheckTab(QWidget):
         self._load_thread.start()
 
     def _on_log_loaded(self, frames: List[CanFrame], path: str):
+        self._invalidate_result("离线日志已更新，请重新核对")
         self._offline_frames = frames
-        self._live_log_name = path
+        self._offline_log_path = path
         self.btn_verify.setEnabled(True)
+        self.cmb_source.blockSignals(True)
         self.cmb_source.setCurrentIndex(0)
+        self.cmb_source.blockSignals(False)
         self._refresh_source_status()
 
     def _on_log_failed(self, err: str):
@@ -463,31 +499,40 @@ class ProtocolCheckTab(QWidget):
         if not ok:
             QMessageBox.warning(self, "实时采集", self._collector.last_error or "启动失败")
             return
+        self._invalidate_result("实时采集已重新开始，请重新核对")
         self._live_frames = []
         self._collector_running = True
         self.btn_live_start.setEnabled(False)
         self.btn_live_stop.setEnabled(True)
+        self.cmb_source.blockSignals(True)
         self.cmb_source.setCurrentIndex(1)
+        self.cmb_source.blockSignals(False)
         self._live_timer.start()
         self._refresh_source_status()
 
     def _on_live_stop(self):
         self._live_timer.stop()
         self._collector.stop()
+        tail = self._collector.take_frames()
+        if tail:
+            self._live_frames.extend(tail)
         self._collector_running = False
         self.btn_live_start.setEnabled(True)
         self.btn_live_stop.setEnabled(False)
+        self._invalidate_result("实时采集已停止，请重新核对")
         self._refresh_source_status()
 
     def _on_live_clear(self):
         self._live_frames = []
         self._collector.take_frames()
+        self._invalidate_result("实时帧已清空，请重新核对")
         self._refresh_source_status()
 
     def _on_live_tick(self):
         frames = self._collector.take_frames()
         if frames:
             self._live_frames.extend(frames)
+            self._invalidate_result("实时报文已更新，请重新核对")
         self._refresh_source_status()
 
     def cleanup(self):
@@ -513,6 +558,10 @@ class ProtocolCheckTab(QWidget):
             QMessageBox.warning(self, "协议核对", "请先在「编辑模板」里导入 DBC/Excel")
             return
         use_live = self.cmb_source.currentIndex() == 1
+        if use_live:
+            latest = self._collector.take_frames()
+            if latest:
+                self._live_frames.extend(latest)
         frames = self._live_frames if use_live else self._offline_frames
         if not frames:
             QMessageBox.warning(
@@ -521,19 +570,14 @@ class ProtocolCheckTab(QWidget):
                 "没有可核对的报文：请导入 asc/blf/txt，或先开始实时采集",
             )
             return
+        self._stale_reason = ""
         self._result = verify_frames(frames, self._template, keep_frames=True)
         self._refresh_result_ui()
         self._refresh_right_table()
         self._refresh_source_status()
 
     def _on_clear_result(self):
-        self._result = None
-        self.lbl_stats.setText("尚未核对 — 从左侧 ①②③ 走完即可")
-        self.txt_issues.clear()
-        self.lbl_right_status.setText("尚未核对")
-        self._detail_expanded_once = False
-        self._refresh_right_table()
-        self._refresh_source_status()
+        self._invalidate_result(force=True)
 
     def _refresh_result_ui(self):
         r = self._result
@@ -543,21 +587,18 @@ class ProtocolCheckTab(QWidget):
         self.lbl_right_status.setText(f"已核对 | {r.summary_text}")
         lines = []
         if not r.issues:
-            lines.append("未发现异常：实报 ID / DLC / 信号位段与模板一致。")
+            lines.append("未发现异常：协议模板已命中，实报 ID / DLC / 信号位段均与模板一致。")
         else:
             for issue in r.issues:
                 prefix = {"error": "[异常]", "warn": "[警告]", "info": "[信息]"}.get(issue.level, "[?]")
-                line = f"{prefix} {issue.category} | 0x{issue.msg_id_hex} | {issue.message}"
+                id_text = "-" if issue.msg_id_hex in ("", "-") else f"0x{issue.msg_id_hex}"
+                line = f"{prefix} {issue.category} | {id_text} | {issue.message}"
                 if issue.detail:
                     line += f" | {issue.detail}"
                 if issue.sample:
                     line += f" | 样例: {issue.sample}"
                 lines.append(line)
         self.txt_issues.setPlainText("\n".join(lines))
-        # 首次核对后展开一次明细，之后尊重用户的折叠状态
-        if not self._detail_expanded_once:
-            self._detail_expanded_once = True
-            self.btn_detail.setChecked(True)
 
     def _refresh_right_table(self, *_args):
         self.tbl_right.setSortingEnabled(False)
@@ -573,15 +614,24 @@ class ProtocolCheckTab(QWidget):
                     if not st.get("in_template"):
                         note = "协议外"
                         level = "error"
-                    elif st.get("expected_dlc") is not None and st.get("dlc") != st.get("expected_dlc"):
-                        note = f"DLC不符(期望{st.get('expected_dlc')})"
-                        level = "warn"
-                    elif sig_fail:
-                        note = "; ".join(sig_fail[:2])
-                        level = "error"
                     else:
-                        note = st.get("name", "") or "匹配"
-                        level = "ok"
+                        problems = []
+                        levels = []
+                        if st.get("dlc_issue"):
+                            problems.append(
+                                f"DLC异常({st.get('dlc_mismatch_frames', 0)}/{st.get('count', 0)} 帧不符，"
+                                f"期望 {st.get('expected_dlc')})"
+                            )
+                            levels.append(st.get("dlc_issue"))
+                        if sig_fail:
+                            problems.append("; ".join(sig_fail[:2]))
+                            levels.append("error")
+                        if problems:
+                            note = "；".join(problems)
+                            level = "error" if "error" in levels else "warn"
+                        else:
+                            note = st.get("name", "") or "匹配"
+                            level = "ok"
                     sample = st.get("decoded_sample") or st.get("first_data", "")
                     rows.append(
                         (
@@ -599,10 +649,10 @@ class ProtocolCheckTab(QWidget):
                     )
             if r and r.template:
                 for aid, tpl in r.template.messages.items():
-                    if aid not in r.id_stats and tpl.required:
+                    if aid not in r.id_stats:
                         rows.append(
                             (
-                                "error",
+                                "error" if tpl.required else "warn",
                                 [
                                     f"0x{aid:X}",
                                     "0",
@@ -610,7 +660,11 @@ class ProtocolCheckTab(QWidget):
                                     "",
                                     "是",
                                     "-",
-                                    f"缺失: {tpl.name}",
+                                    (
+                                        f"缺失: {tpl.name}"
+                                        if tpl.required
+                                        else f"未出现(非必须): {tpl.name}"
+                                    ),
                                 ],
                             )
                         )
@@ -619,10 +673,14 @@ class ProtocolCheckTab(QWidget):
                 for i, fr in enumerate(r.frames[:1000], 1):
                     if r.template and fr.arbitration_id in r.template.messages:
                         tpl = r.template.messages[fr.arbitration_id]
+                        st = r.id_stats.get(fr.arbitration_id, {})
                         in_t = "是"
                         if tpl.expected_dlc != fr.dlc:
                             note = f"DLC不符(期望{tpl.expected_dlc})"
-                            level = "warn"
+                            level = "error"
+                        elif st.get("signal_fail"):
+                            note = f"{tpl.name or '匹配'}；{'; '.join(st['signal_fail'][:2])}"
+                            level = "error"
                         else:
                             note = tpl.name or "匹配"
                             level = "ok"
@@ -648,6 +706,7 @@ class ProtocolCheckTab(QWidget):
         self.tbl_right.setRowCount(len(rows))
         ids = [row[1][0] for row in rows]
         self.tbl_right.setColumnWidth(0, hex_col_width(ids, FONT_MONO_BOLD, 104))
+        fit_header_widths(self.tbl_right)
         aligns = [
             Qt.AlignCenter,
             Qt.AlignCenter,

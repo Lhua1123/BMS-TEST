@@ -42,8 +42,6 @@ def _parse_data(data_str: str, dlc: Optional[int] = None) -> bytes:
     if dlc is not None and 0 <= dlc <= 8:
         if len(raw) > dlc:
             raw = raw[:dlc]
-        elif len(raw) < dlc:
-            raw = raw + b"\x00" * (dlc - len(raw))
     return raw[:8]
 
 
@@ -174,4 +172,6 @@ def load_log_file(path: str, max_frames: Optional[int] = None) -> List[CanFrame]
 
     if max_frames is not None and len(frames) > max_frames:
         frames = frames[:max_frames]
+    if not frames:
+        raise ValueError(f"未从日志中识别到 CAN 帧: {path}")
     return frames

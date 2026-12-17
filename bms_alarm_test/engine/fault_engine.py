@@ -83,7 +83,7 @@ class FaultTestEngine:
         self.clear_confirm_timeout_sec = TimingConstants.DEFAULT_CLEAR_CONFIRM_TIMEOUT_SEC
 
         # 是否读取对外报文做对外验证（对外无报文时可关闭，跳过回读）
-        self.read_outer_messages = True
+        self.read_outer_messages = False
 
         # 可配置的暂停间隔
         self.test_pause_interval_sec = TestConstants.TEST_PAUSE_INTERVAL_SEC

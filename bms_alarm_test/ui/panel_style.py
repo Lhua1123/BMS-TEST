@@ -118,7 +118,6 @@ QTableWidget {{
 }}
 QTableWidget::item {{
     padding: 2px 4px;
-    text-align: left;
 }}
 QHeaderView::section {{
     background-color: {COLORS['header_bg']};

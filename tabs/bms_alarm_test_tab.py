@@ -16,6 +16,11 @@ from PyQt5.QtGui import QFont, QIcon, QPainter, QColor, QRadialGradient
 
 from shared.style import COLORS, themed_qss, on_theme_changed
 from shared.utils import get_db_path
+from bms_alarm_test.can.device_arbiter import (
+    acquire as acquire_device,
+    busy_owner,
+    release as release_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +147,26 @@ def _nav_btn_qss() -> str:
     )
 
 
+# 顶部通讯状态胶囊：颜色随状态变化（未连接/连接中/已连接/连接失败/不可用）
+_CHIP_COLOR_KEYS = {
+    'off': 'text_dim',
+    'connecting': 'accent',
+    'ok': 'success',
+    'fail': 'error',
+    'unavailable': 'warning',
+}
+
+
+def _chip_qss(state: str) -> str:
+    color = COLORS.get(_CHIP_COLOR_KEYS.get(state, 'text_dim'), COLORS['text_dim'])
+    c = QColor(color)
+    tint = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.12)"
+    return (
+        f"QLabel {{ color: {color}; background: {tint}; border: 1px solid {color}; "
+        f"border-radius: 11px; padding: 2px 10px; font-weight: bold; font-size: 9.5pt; }}"
+    )
+
+
 class BmsAlarmTestTab(QWidget):
     """BMS报警测试主Tab，左侧导航 + 右侧内容区"""
 
@@ -152,8 +177,15 @@ class BmsAlarmTestTab(QWidget):
         self._fault_mapping = None
         self._test_logger = None
         self._backend_error = ""
+        self._conn_state = 'off'
+        self._conn_text = '未连接'
+        self._can_tip = 'CAN: 未连接'
+        self._can_cfg_snapshot = None
         self._init_backend()
+        if self._can_manager is None:
+            self._conn_state, self._conn_text, self._can_tip = 'unavailable', '不可用', 'CAN: 不可用'
         self._init_ui()
+        self._bind_can_config_events()
 
     def _init_backend(self):
         """初始化后端对象（延迟导入，避免循环依赖）"""
@@ -244,12 +276,14 @@ class BmsAlarmTestTab(QWidget):
         self.btn_connect = QPushButton("连接 CAN")
         themed_qss(self.btn_connect, _btn_primary_qss)
         self.btn_connect.setCursor(Qt.PointingHandCursor)
+        self.btn_connect.setMinimumHeight(34)
         self.btn_connect.clicked.connect(self._on_connect_clicked)
         bar.addWidget(self.btn_connect)
 
         self.btn_disconnect = QPushButton("断开 CAN")
         themed_qss(self.btn_disconnect, _btn_danger_qss)
         self.btn_disconnect.setCursor(Qt.PointingHandCursor)
+        self.btn_disconnect.setMinimumHeight(34)
         self.btn_disconnect.setEnabled(False)
         self.btn_disconnect.clicked.connect(self._on_disconnect_clicked)
         bar.addWidget(self.btn_disconnect)
@@ -261,14 +295,22 @@ class BmsAlarmTestTab(QWidget):
             f"QPushButton:hover {{ background-color: {COLORS['bg_hover']}; }}"
         ))
         self.btn_config.setCursor(Qt.PointingHandCursor)
+        self.btn_config.setMinimumHeight(34)
+        self.btn_config.setToolTip("分配对内 / 对外通道角色（波特率在右上角「CAN 设置」中统一调整）")
         self.btn_config.clicked.connect(self._on_config_clicked)
         bar.addWidget(self.btn_config)
 
-        # 右端：通讯状态呼吸灯
+        # 右端：通讯状态胶囊 + 呼吸灯
+        self._conn_label = QLabel(self._conn_text)
+        self._conn_label.setAlignment(Qt.AlignCenter)
+        self._conn_label.setMinimumHeight(24)
+        self._conn_label.setToolTip(self._can_tip)
+        themed_qss(self._conn_label, lambda: _chip_qss(self._conn_state))
+        bar.addWidget(self._conn_label, 0, Qt.AlignVCenter)
+
         self._lamp = _StatusLamp()
         bar.addWidget(self._lamp, 0, Qt.AlignVCenter)
 
-        self._can_tip = "CAN: 未连接"
         self._last_counts = None
         self._last_activity = None
 
@@ -385,6 +427,133 @@ class BmsAlarmTestTab(QWidget):
             pass
 
     # ------------------------------------------------------------------
+    # 通讯状态胶囊（顶部栏右侧文字，与呼吸灯配合）
+    # ------------------------------------------------------------------
+    def _set_conn_status(self, state: str, text: str, tip: str = None):
+        """更新顶部状态胶囊/呼吸灯：state 为 off / connecting / ok / fail / unavailable"""
+        self._conn_state = state
+        self._conn_text = text
+        if tip is not None:
+            self._can_tip = tip
+        lamp = getattr(self, "_lamp", None)
+        if lamp is not None:
+            if state == 'ok':
+                lamp.set_state('idle', self._can_tip)
+            else:
+                lamp.set_state('off', self._can_tip)
+        label = getattr(self, "_conn_label", None)
+        if label is not None:
+            label.setText(text)
+            label.setToolTip(self._can_tip)
+            label.setStyleSheet(_chip_qss(state))
+
+    def _release_device_for_other(self) -> bool:
+        """其它页面要连接 CAN 盒时调用：正在连接时不能让出，已连接则断开让出"""
+        if self._conn_state == 'connecting':
+            return False
+        if self._can_manager and self._can_manager.is_connected():
+            self._on_disconnect_clicked()
+        release_device("alarm")
+        return not (self._can_manager and self._can_manager.is_connected())
+
+    def _apply_connected_summary(self):
+        """按各通道实际连接结果刷新提示、胶囊与连接/断开按钮"""
+        real_channels, failed_channels, err_msgs = [], [], []
+        for ch in (1, 2):
+            status = self._can_manager.get_status(ch)
+            if status and status.state.name == "CONNECTED":
+                real_channels.append(ch)
+            else:
+                failed_channels.append(ch)
+                err = status.last_error if status and status.last_error else "未知错误"
+                err_msgs.append(f"CH{ch}: {err}")
+
+        if not real_channels:
+            release_device("alarm")
+            tip = f"CAN: 连接失败 — {'; '.join(err_msgs)}"
+            self._set_conn_status('fail', "连接失败", tip)
+            logger.error(f"CAN连接失败: {'; '.join(err_msgs)}")
+        else:
+            ch_str = ",".join(f"CH{ch}" for ch in real_channels)
+            if failed_channels:
+                tip = f"CAN: 部分通道已连接 ({ch_str}) — {'; '.join(err_msgs)}"
+                text = f"已连接 · {ch_str}（部分）"
+                for msg in err_msgs:
+                    logger.warning(f"通道连接失败: {msg}")
+            else:
+                tip = f"CAN: 已连接 ({ch_str})"
+                text = f"已连接 · {ch_str}"
+            self._set_conn_status('ok', text, tip)
+            role_desc = ""
+            try:
+                role_desc = self._can_manager.describe_channel_roles()
+            except Exception:
+                pass
+            logger.info(f"CAN 硬件连接成功: {ch_str}" + (f" | {role_desc}" if role_desc else ""))
+            if role_desc:
+                logger.info(
+                    "接线核对: 故障注入/清故障请接【对内通道】；"
+                    "若发送报 VCI_Transmit 失败，优先检查对内线是否接到了对外口。\n"
+                    f"当前: {role_desc}"
+                )
+
+        connected = bool(real_channels)
+        self.btn_connect.setEnabled(not connected)
+        self.btn_disconnect.setEnabled(connected)
+
+    # ------------------------------------------------------------------
+    # 统一 CAN 设置变更联动
+    # ------------------------------------------------------------------
+    def _bind_can_config_events(self):
+        """监听统一 CAN 设置变化：设备类型 / 波特率 / 角色变了就按新配置重连"""
+        if self._settings is None:
+            return
+        self._can_cfg_snapshot = self._alarm_can_snapshot()
+        try:
+            self._settings.on_config_changed(self._on_settings_changed)
+        except Exception as e:
+            logger.warning(f"注册 CAN 设置变更监听失败: {e}")
+
+    def _alarm_can_snapshot(self):
+        try:
+            baud = {}
+            for ch in (1, 2):
+                cfg = self._settings.get_can_config(ch)
+                baud[ch] = cfg.baud_rate.value if cfg else None
+            return (
+                self._settings.get_can_device_profile(),
+                baud[1], baud[2],
+                self._settings.get_inner_channel(),
+                self._settings.get_outer_channel(),
+            )
+        except Exception:
+            return None
+
+    def _on_settings_changed(self):
+        new_snapshot = self._alarm_can_snapshot()
+        if new_snapshot == self._can_cfg_snapshot:
+            return
+        self._can_cfg_snapshot = new_snapshot
+        if not self._can_manager or not self._can_manager.is_connected():
+            return
+        # 已连接时按新配置重连：设备类型/波特率/通道角色都可能变，旧参数对不上总线
+        logger.info("检测到 CAN 设置变更，正在按新配置重连...")
+        self._set_conn_status('connecting', "重连中…", "CAN: 正在按新配置重连...")
+        QApplication.processEvents()
+        try:
+            ok = self._can_manager.reconnect()
+        except Exception as e:
+            logger.error(f"按新设置重连失败: {e}")
+            ok = False
+        if ok and self._can_manager.is_connected():
+            self._apply_connected_summary()
+        else:
+            release_device("alarm")
+            self._set_conn_status('fail', "连接失败", "CAN: 连接失败（按新配置重连未成功）")
+            self.btn_connect.setEnabled(True)
+            self.btn_disconnect.setEnabled(False)
+
+    # ------------------------------------------------------------------
     # CAN 控制
     # ------------------------------------------------------------------
     def _on_connect_clicked(self):
@@ -402,9 +571,30 @@ class BmsAlarmTestTab(QWidget):
                 msg += f"\n\n详细错误:\n{detail}"
             QMessageBox.critical(self, "CAN 不可用", msg)
             return
+        # 同一台 CAN 盒不能被两个页面同时打开：先问清楚，让对方断开后再连
+        owner = busy_owner("alarm")
+        if owner is not None:
+            _name, label, owner_release = owner
+            answer = QMessageBox.question(
+                self,
+                "CAN 盒被占用",
+                f"{label}正在使用 CAN 盒。\n"
+                "同一台 CAN 盒不能被两个页面同时连接，继续将先断开它的连接。\n\n"
+                f"是否断开「{label}」并使用本页连接？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            if not owner_release():
+                QMessageBox.warning(
+                    self, "无法断开",
+                    f"「{label}」当前无法断开（可能正在刷写或正在连接），请等它结束后再连接。",
+                )
+                return
+        acquire_device("alarm", "报警测试", self._release_device_for_other)
         self.btn_connect.setEnabled(False)
-        self._can_tip = "CAN: 连接中..."
-        self._lamp.set_state('off', self._can_tip)
+        self._set_conn_status('connecting', "连接中…", "CAN: 连接中...")
         from PyQt5.QtCore import QThread, pyqtSignal
 
         class _ConnectWorker(QThread):
@@ -428,186 +618,52 @@ class BmsAlarmTestTab(QWidget):
     def _on_connect_finished(self, ok, err_msg):
         """CAN 连接完成回调"""
         if not ok:
-            self._can_tip = "CAN: 连接失败"
-            self._lamp.set_state('off', self._can_tip)
+            release_device("alarm")
+            # connect() 只返回 True/False，具体原因在各通道状态里：取出来展示给用户
+            if not err_msg or err_msg == "连接失败":
+                for ch in (1, 2):
+                    status = self._can_manager.get_status(ch)
+                    if status and status.last_error:
+                        err_msg = status.last_error
+                        break
+            err_msg = err_msg or "未知错误"
+            self._set_conn_status('fail', "连接失败", f"CAN: 连接失败 — {err_msg}")
             self.btn_connect.setEnabled(True)
             self.btn_disconnect.setEnabled(False)
-            if err_msg:
-                logger.error(f"CAN 连接失败: {err_msg}")
+            logger.error(f"CAN 连接失败: {err_msg}")
             return
 
-        # 检查各通道实际连接状态
-        failed_channels = []
-        real_channels = []
-        for ch in [1, 2]:
-            status = self._can_manager.get_status(ch)
-            if status and status.state.name == "CONNECTED":
-                real_channels.append(ch)
-            else:
-                failed_channels.append(ch)
-
-        if not real_channels:
-            # 全部失败
-            err_msgs = []
-            for ch in failed_channels:
-                status = self._can_manager.get_status(ch)
-                err = status.last_error if status and status.last_error else "未知错误"
-                err_msgs.append(f"CH{ch}: {err}")
-            self._can_tip = f"CAN: 连接失败 — {'; '.join(err_msgs)}"
-            self._lamp.set_state('off', self._can_tip)
-            logger.error(f"CAN连接失败: {'; '.join(err_msgs)}")
-        else:
-            ch_str = ",".join(f"CH{ch}" for ch in real_channels)
-            self._can_tip = f"CAN: 已连接 ({ch_str})"
-            self._lamp.set_state('idle', self._can_tip)
-            if failed_channels:
-                for ch in failed_channels:
-                    status = self._can_manager.get_status(ch)
-                    err = status.last_error if status and status.last_error else "未知错误"
-                    logger.warning(f"CH{ch} 连接失败: {err}")
-            role_desc = ""
-            try:
-                role_desc = self._can_manager.describe_channel_roles()
-            except Exception:
-                pass
-            logger.info(f"CAN 硬件连接成功: {ch_str}" + (f" | {role_desc}" if role_desc else ""))
-            if role_desc:
-                logger.info(
-                    "接线核对: 故障注入/清故障请接【对内通道】；"
-                    "若发送报 VCI_Transmit 失败，优先检查对内线是否接到了对外口。\n"
-                    f"当前: {role_desc}"
-                )
-
-        self.btn_connect.setEnabled(False)
-        self.btn_disconnect.setEnabled(True)
+        self._apply_connected_summary()
 
     def _on_disconnect_clicked(self):
         """断开 CAN"""
+        release_device("alarm")
         if self._can_manager:
             self._can_manager.disconnect()
-        self._can_tip = "CAN: 未连接"
-        self._lamp.set_state('off', self._can_tip)
+        self._set_conn_status('off', "未连接", "CAN: 未连接")
         self.btn_connect.setEnabled(True)
         self.btn_disconnect.setEnabled(False)
         logger.info("CAN 已断开")
 
     def _on_config_clicked(self):
-        """打开CAN配置对话框"""
-        from PyQt5.QtWidgets import QDialog, QGridLayout, QComboBox, QLabel, QPushButton, QGroupBox
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle("CAN盒通道配置")
-        dlg.setMinimumWidth(420)
-        lay = QVBoxLayout(dlg)
-
-        # === 通道角色选择 ===
-        grp_role = QGroupBox("通道角色分配")
-        gr = QGridLayout(grp_role)
-        gr.addWidget(QLabel("对内通道（发送故障注入）:"), 0, 0)
-        inner_combo = QComboBox()
-        inner_combo.addItems(["CH1", "CH2"])
-        gr.addWidget(inner_combo, 0, 1)
-        gr.addWidget(QLabel("对外通道（接收BMS响应）:"), 1, 0)
-        outer_combo = QComboBox()
-        outer_combo.addItems(["CH1", "CH2"])
-        gr.addWidget(outer_combo, 1, 1)
-
-        # 初始化：读取当前配置
-        if self._settings:
-            inner_ch = self._settings.get_inner_channel()
-            outer_ch = self._settings.get_outer_channel()
-            inner_combo.setCurrentIndex(inner_ch - 1)
-            outer_combo.setCurrentIndex(outer_ch - 1)
-
-        def on_role_changed(idx):
-            """角色切换时联动：自动将另一个通道设为相反角色"""
-            sender = dlg.sender()
-            if sender == inner_combo:
-                other_idx = 1 - idx
-                outer_combo.setCurrentIndex(other_idx)
-            else:
-                other_idx = 1 - idx
-                inner_combo.setCurrentIndex(other_idx)
-
-        inner_combo.currentIndexChanged.connect(on_role_changed)
-        outer_combo.currentIndexChanged.connect(on_role_changed)
-        lay.addWidget(grp_role)
-
-        # === 各通道波特率 ===
-        grp1 = QGroupBox("CH1 波特率")
-        g1 = QGridLayout(grp1)
-        g1.addWidget(QLabel("波特率:"), 0, 0)
-        ch1_baud = QComboBox()
-        ch1_baud.addItems(["125k", "250k", "500k", "1M"])
-        ch1_baud.setCurrentText("500k")
-        g1.addWidget(ch1_baud, 0, 1)
-        lay.addWidget(grp1)
-
-        grp2 = QGroupBox("CH2 波特率")
-        g2 = QGridLayout(grp2)
-        g2.addWidget(QLabel("波特率:"), 0, 0)
-        ch2_baud = QComboBox()
-        ch2_baud.addItems(["125k", "250k", "500k", "1M"])
-        ch2_baud.setCurrentText("250k")
-        g2.addWidget(ch2_baud, 0, 1)
-        lay.addWidget(grp2)
-
-        # 初始化波特率：从当前配置读取
-        if self._settings:
-            cfg1 = self._settings.get_can_config(1)
-            cfg2 = self._settings.get_can_config(2)
-            if cfg1:
-                baud_str = str(cfg1.baud_rate.value // 1000) + "k" if cfg1.baud_rate.value < 1000000 else "1M"
-                if ch1_baud.findText(baud_str) >= 0:
-                    ch1_baud.setCurrentText(baud_str)
-            if cfg2:
-                baud_str = str(cfg2.baud_rate.value // 1000) + "k" if cfg2.baud_rate.value < 1000000 else "1M"
-                if ch2_baud.findText(baud_str) >= 0:
-                    ch2_baud.setCurrentText(baud_str)
-
-        def apply_config():
-            from bms_alarm_test.config.settings import BaudRate
-            br_map = {"125k": BaudRate.BAUD_125K, "250k": BaudRate.BAUD_250K,
-                      "500k": BaudRate.BAUD_500K, "1M": BaudRate.BAUD_1M}
-            br1 = br_map[ch1_baud.currentText()]
-            br2 = br_map[ch2_baud.currentText()]
-            if self._settings:
-                # 保存通道角色
-                inner_ch = inner_combo.currentIndex() + 1
-                outer_ch = outer_combo.currentIndex() + 1
-                self._settings.set_channel_roles(inner_ch, outer_ch)
-                # 保存波特率
-                self._settings.set_can_baud_rate(1, br1)
-                self._settings.set_can_baud_rate(2, br2)
-                # 落盘，避免重启后丢失
-                self._settings.save()
-                logger.info(
-                    f"CAN配置已更新: 对内=CH{inner_ch}@{br1}, 对外=CH{outer_ch}@{br2}"
-                )
-                # 已连接时用新配置重连，否则硬件仍是旧参数
-                if self._can_manager and self._can_manager.is_connected():
-                    logger.info("检测到CAN已连接，使用新配置重连...")
-                    self._can_manager.reconnect()
-            dlg.accept()
-
-        btn_row = QHBoxLayout()
-        btn_ok = QPushButton("确定")
-        themed_qss(btn_ok, _btn_primary_qss)
-        btn_ok.clicked.connect(apply_config)
-        btn_cancel = QPushButton("取消")
-        btn_cancel.clicked.connect(dlg.reject)
-        btn_row.addStretch()
-        btn_row.addWidget(btn_ok)
-        btn_row.addWidget(btn_cancel)
-        lay.addLayout(btn_row)
-
-        dlg.exec_()
+        """打开通道角色对话框：只分配对内/对外通道（波特率在右上角「CAN 设置」统一调整）"""
+        if self._settings is None:
+            QMessageBox.warning(self, "CAN 设置", "后端初始化失败，无法修改通道角色。")
+            return
+        try:
+            from tabs.can_settings_dialog import CanChannelRoleDialog
+            dlg = CanChannelRoleDialog(self, self._settings)
+            dlg.exec_()
+        except Exception as e:
+            logger.exception("打开通道角色对话框失败")
+            QMessageBox.critical(self, "CAN 配置", f"打开通道角色设置失败：\n{e}")
 
     # ------------------------------------------------------------------
     # 生命周期
     # ------------------------------------------------------------------
     def cleanup(self):
         """清理资源"""
+        release_device("alarm")
         try:
             if getattr(self, "threshold_panel", None):
                 self.threshold_panel.cleanup()

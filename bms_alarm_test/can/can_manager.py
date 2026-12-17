@@ -62,8 +62,8 @@ class CANManager:
         self.dbc_loader = dbc_loader
         self.settings = get_global_settings()
 
-        # 适配器和监听器
-        self._adapter_manager = ZLGAdapterManager()
+        # 适配器和监听器（适配器管理器在 initialize 时按统一 CAN 设置里的设备类型重建）
+        self._adapter_manager: Optional[ZLGAdapterManager] = None
         self._listener: Optional[CANListener] = None
 
         # 总线实例
@@ -133,8 +133,13 @@ class CANManager:
     def initialize(self) -> bool:
         """初始化CAN管理器"""
         try:
-            if not self._adapter_manager.initialize():
-                logger.warning("适配器初始化失败（硬件可能未连接）")
+            # 设备类型可能在「CAN 设置」里改过：每次连接/重连都按当前设置重建适配器管理器
+            if self._adapter_manager is not None:
+                try:
+                    self._adapter_manager.shutdown()
+                except Exception:
+                    pass
+            self._adapter_manager = ZLGAdapterManager(self.settings.get_can_device_profile())
 
             # 创建监听器
             self._listener = CANListener(self.dbc_loader)
@@ -163,9 +168,13 @@ class CANManager:
                 if not channels_config:
                     logger.warning("没有启用任何CAN通道")
                     return False
+                if self._adapter_manager is None:
+                    self._adapter_manager = ZLGAdapterManager(self.settings.get_can_device_profile())
 
                 # 统一打开设备并初始化所有通道
                 results = self._adapter_manager.open_and_init_all(channels_config)
+                device_opened = self._adapter_manager.device_opened
+                open_error = self._adapter_manager.last_error or "未找到可用 CAN 盒"
 
                 any_connected = False
                 for channel, adapter in results.items():
@@ -181,7 +190,9 @@ class CANManager:
                     else:
                         self._states[channel] = CANState.ERROR
                         self._status[channel].state = CANState.ERROR
-                        self._status[channel].last_error = "硬件初始化失败"
+                        self._status[channel].last_error = (
+                            "通道初始化失败" if device_opened else open_error
+                        )
                         self._buses[channel] = None
                         logger.error(f"通道{channel}硬件初始化失败")
 
@@ -222,7 +233,8 @@ class CANManager:
                 if self._listener:
                     self._listener.stop()
 
-                self._adapter_manager.stop_can()
+                if self._adapter_manager is not None:
+                    self._adapter_manager.stop_can()
 
                 for channel in [1, 2]:
                     self._states[channel] = CANState.STOPPED
@@ -237,7 +249,8 @@ class CANManager:
     def shutdown(self) -> None:
         """关闭CAN管理器"""
         self.stop()
-        self._adapter_manager.shutdown()
+        if self._adapter_manager is not None:
+            self._adapter_manager.shutdown()
 
         with self._lock:
             for channel in [1, 2]:
@@ -267,8 +280,8 @@ class CANManager:
             return f"{b // 1000}k" if b >= 1000 else str(b)
 
         return (
-            f"对内(故障注入/发送)=CH{inner}@{_baud(inner)}k | "
-            f"对外(监控/只读)=CH{outer}@{_baud(outer)}k | "
+            f"对内(故障注入/发送)=CH{inner}@{_baud(inner)} | "
+            f"对外(监控/只读)=CH{outer}@{_baud(outer)} | "
             f"ZLG物理口: CH{inner}→通道{inner - 1}, CH{outer}→通道{outer - 1}"
         )
 
@@ -318,7 +331,7 @@ class CANManager:
                 return False
 
             try:
-                adapter = self._adapter_manager.get_adapter(channel)
+                adapter = self._adapter_manager.get_adapter(channel) if self._adapter_manager else None
                 if not adapter or not adapter.is_connected:
                     logger.warning(f"模拟模式: 无法发送 CAN 报文 ID=0x{can_id:X}（硬件未连接）")
                     self._message_counts[channel]["tx"] += 1
@@ -408,7 +421,7 @@ class CANManager:
                 return False
 
             try:
-                adapter = self._adapter_manager.get_adapter(channel)
+                adapter = self._adapter_manager.get_adapter(channel) if self._adapter_manager else None
                 if not adapter:
                     return False
 
@@ -458,10 +471,11 @@ class CANManager:
         try:
             self.stop()
             # 清空适配器缓存，确保波特率/角色变更后不会复用旧对象
-            try:
-                self._adapter_manager.adapters.clear()
-            except Exception:
-                pass
+            if self._adapter_manager is not None:
+                try:
+                    self._adapter_manager.adapters.clear()
+                except Exception:
+                    pass
             time.sleep(1.0)
             # 重建监听器，使监控ID/DBC角色按新配置初始化
             if not self.initialize():
@@ -657,7 +671,7 @@ class CANManager:
 
     def test_connection(self, channel: int) -> bool:
         """测试连接"""
-        adapter = self._adapter_manager.get_adapter(channel)
+        adapter = self._adapter_manager.get_adapter(channel) if self._adapter_manager else None
         if not adapter:
             return False
         return adapter.test_connection(channel)

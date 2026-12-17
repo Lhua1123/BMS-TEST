@@ -55,6 +55,12 @@ class MessageTemplate:
     required: bool = True
     note: str = ""
     signals: List[SignalTemplate] = field(default_factory=list)
+    origin: str = "template"
+
+    @property
+    def is_protocol_definition(self) -> bool:
+        """按实报补充且仍为可选的条目，不算协议模板命中。"""
+        return self.origin != "observed" or self.required
 
     @property
     def msg_id_hex(self) -> str:
@@ -110,6 +116,16 @@ class CheckResult:
         return sum(1 for i in self.issues if i.level == "warn")
 
     @property
+    def template_ids_seen(self) -> int:
+        if not self.template:
+            return 0
+        return sum(1 for msg_id in self.id_stats if msg_id in self.template.messages)
+
+    @property
+    def template_ids_total(self) -> int:
+        return len(self.template.messages) if self.template else 0
+
+    @property
     def issue_count(self) -> int:
         return len(self.issues)
 
@@ -117,6 +133,7 @@ class CheckResult:
     def summary_text(self) -> str:
         return (
             f"报文总数 {self.frames_total} | 唯一ID {self.unique_ids} | "
+            f"模板命中 {self.template_ids_seen}/{self.template_ids_total} | "
             f"匹配帧 {self.matched_frames} | 异常 {self.error_count} | "
             f"警告 {self.warn_count}"
         )

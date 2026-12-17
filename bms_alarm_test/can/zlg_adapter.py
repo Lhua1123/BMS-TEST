@@ -11,6 +11,12 @@ from typing import Dict, Optional
 from dataclasses import dataclass
 
 from bms_alarm_test.config.settings import BaudRate
+from bms_alarm_test.can.controlcan_driver import (
+    DriverProfile,
+    USB_PROBE_FIND2,
+    default_profile,
+    load_profiles,
+)
 from shared.utils import get_log_dir
 
 logger = logging.getLogger(__name__)
@@ -161,27 +167,36 @@ class ZLGAdapterError(Exception):
 class ZLGAdapter:
     """ZLG USBCAN 单个通道适配器（只负责初始化/关闭自己的通道）"""
 
-    def __init__(self, channel: int = 0, baudrate: BaudRate = BaudRate.BAUD_500K):
+    def __init__(
+        self,
+        channel: int = 0,
+        baudrate: BaudRate = BaudRate.BAUD_500K,
+        profile: Optional[DriverProfile] = None,
+    ):
         self.channel = channel
         self.baudrate = baudrate
         self.is_connected = False
         self.device_info: Optional[ZLGDeviceInfo] = None
+        # 驱动档案：决定这个通道能不能批量发送、用哪个 DLL（由 Manager 在开设备后写入）
+        self.profile: DriverProfile = profile or default_profile()
 
         self._dll = None
         self._dev_type = VCI_USBCAN2
         self._dev_index = 0
 
-    def _load_dll(self):
-        """加载 ControlCAN.dll，多种回退策略"""
+    def _load_dll(self, profile: Optional[DriverProfile] = None):
+        """加载 ControlCAN.dll，多种回退策略（档案里指定了 DLL 就优先用它）"""
         if self._dll is not None:
             return
         import ctypes, os
+        profile = profile or self.profile
+        candidates = ([profile.dll] if profile.dll else []) + list(_DLL_SEARCH_PATHS)
         loaders = [
             lambda p: ctypes.WinDLL(p),
             lambda p: ctypes.cdll.LoadLibrary(p),
         ]
         last_err = None
-        for path in _DLL_SEARCH_PATHS:
+        for path in candidates:
             if not os.path.exists(path):
                 logger.debug(f"ControlCAN.dll 不存在: {path}")
                 continue
@@ -244,11 +259,8 @@ class ZLGAdapter:
         finally:
             self.is_connected = False
 
-    def send(self, arbitration_id: int, data: bytes, extended_id: bool = True) -> bool:
-        if not self.is_connected:
-            raise ZLGAdapterError("未连接")
-
-        msg = VCI_CAN_OBJ()
+    @staticmethod
+    def _fill_obj(msg: 'VCI_CAN_OBJ', arbitration_id: int, data: bytes, extended_id: bool) -> None:
         msg.ID = arbitration_id
         msg.SendType = 0
         msg.RemoteFlag = 0
@@ -257,10 +269,20 @@ class ZLGAdapter:
         for i in range(msg.DataLen):
             msg.Data[i] = data[i]
 
-        data_hex = ' '.join(f'{msg.Data[i]:02X}' for i in range(msg.DataLen))
-        logger.debug(f"[ZLGAdapter] 发送报文: ID=0x{arbitration_id:08X} "
-                     f"帧={'扩展' if extended_id else '标准'} "
-                     f"数据=[{data_hex}] 长度={msg.DataLen}")
+    def send(self, arbitration_id: int, data: bytes, extended_id: bool = True) -> bool:
+        if not self.is_connected:
+            raise ZLGAdapterError("未连接")
+
+        msg = VCI_CAN_OBJ()
+        self._fill_obj(msg, arbitration_id, data, extended_id)
+
+        # 每帧都走一次 VCI_Transmit 时约 1 ms/帧（USB 全速帧节拍），
+        # 日志字符串拼接必须放在级别判断之后，否则每帧都会付出格式化开销。
+        if logger.isEnabledFor(logging.DEBUG):
+            data_hex = ' '.join(f'{msg.Data[i]:02X}' for i in range(msg.DataLen))
+            logger.debug(f"[ZLGAdapter] 发送报文: ID=0x{arbitration_id:08X} "
+                         f"帧={'扩展' if extended_id else '标准'} "
+                         f"数据=[{data_hex}] 长度={msg.DataLen}")
 
         ret = self._dll.VCI_Transmit(self._dev_type, self._dev_index, self.channel, ctypes.byref(msg), 1)
         if not ret:
@@ -270,6 +292,60 @@ class ZLGAdapter:
                 f"若持续失败：核对对内CAN是否接到本物理通道、波特率是否匹配、总线是否空闲"
             )
         return ret > 0
+
+    def send_batch(self, arbitration_id: int, frames, extended_id: bool = True) -> int:
+        """一次 VCI_Transmit 发送多帧（ISO-TP 连续帧批量下发）。
+
+        USBCAN-II 每次 VCI_Transmit 的 USB 往返约 1 ms，单帧发送时这条开销
+        远大于帧本身的 0.23 ms 总线时间；打包后整包只付一次往返。
+        返回驱动接受（已入硬件发送缓冲）的帧数，0 表示全部失败。
+
+        驱动发送缓冲满时 VCI_Transmit 会少收几帧。少收的帧并没有进硬件，
+        因此对「剩余部分」重试是安全的：这里最多重试 20 次（约 40 ms），
+        尽量把整批送进去，最后仍不完整才向上报错。
+        """
+        if not self.is_connected:
+            raise ZLGAdapterError("未连接")
+        frames = list(frames)
+        total = len(frames)
+        if total == 0:
+            return 0
+
+        # 有的盒子（如创芯 CANalyst-II）不建议一次塞太多帧，驱动会少收。
+        # 按档案切成小批，每批仍走原来的重试逻辑，对外仍然是"要么全发、要么报错"。
+        cap = int(getattr(self.profile, "max_batch_frames", 0) or 0) or total
+
+        accepted = 0
+        while accepted < total:
+            chunk = frames[accepted:accepted + cap]
+            done = 0
+            for _ in range(20):
+                pending = chunk[done:]
+                if not pending:
+                    break
+                msgs = (VCI_CAN_OBJ * len(pending))()
+                for index, data in enumerate(pending):
+                    self._fill_obj(msgs[index], arbitration_id, data, extended_id)
+                ret = self._dll.VCI_Transmit(
+                    self._dev_type, self._dev_index, self.channel, msgs, len(pending)
+                )
+                if ret and ret > 0:
+                    done += int(ret)
+                    if done >= len(chunk):
+                        break
+                time.sleep(0.002)
+            accepted += done
+            if done < len(chunk):
+                break
+
+        if accepted != total:
+            logger.warning(
+                f"[ZLGAdapter] 批量发送 {total} 帧只接受 {accepted} 帧 "
+                f"(物理通道{self.channel}, ID=0x{arbitration_id:08X}，"
+                f"每批上限{cap if cap else '不限'}帧)；"
+                f"若反复出现请降低 batch_frames 或 can_driver.json 的 max_batch_frames"
+            )
+        return accepted
 
     def recv(self, timeout: float = 0.1):
         """接收一条CAN报文（兼容 can_listener 接口）"""
@@ -321,40 +397,75 @@ class ZLGAdapter:
             "connected": self.is_connected,
             "channel": self.channel,
             "baudrate": self.baudrate.value,
+            "driver": self.profile.name,
             "device_info": str(self.device_info) if self.device_info else "Unknown",
         }
 
 
 class ZLGAdapterManager:
-    """管理物理设备（只开一次 VCI_OpenDevice，关闭时一起关）"""
+    """管理物理设备（只开一次 VCI_OpenDevice，关闭时一起关）
 
-    # 支持的设备类型，按优先级排列
-    DEVICE_TYPES = [
-        (4, "USBCAN-II"),
-        (3, "USBCAN-IIA"),
-    ]
+    支持多套驱动档案（can_driver.json）：按顺序尝试，第一个能打开设备的生效。
+    没有配置文件时只有默认的周立功档案，行为与原来一致。
+    """
 
-    def __init__(self):
+    # 设备类型 → 名字（实际尝试顺序由驱动档案的 device_types 决定）
+    DEVICE_TYPE_NAMES = {
+        3: "USBCAN-IIA",
+        4: "USBCAN-II",
+    }
+
+    def __init__(self, profile_name: Optional[str] = None):
         self.adapters: Dict[int, ZLGAdapter] = {}
         self._dll = None
         self._dev_type = VCI_USBCAN2
         self._dev_type_name = "USBCAN-II"
         self._dev_index = 0
         self._device_opened = False
+        self.last_error = ""
+        self._profiles = self._select_profiles(profile_name)
+        self._profile: DriverProfile = self._profiles[0]
+        self._dll_path = ""
+
+    @staticmethod
+    def _select_profiles(profile_name: Optional[str]):
+        """按「CAN 设置」里选定的设备类型收窄驱动档案；空/找不到则按顺序全部尝试"""
+        profiles = load_profiles()
+        name = (profile_name or "").strip()
+        if not name:
+            return profiles
+        matched = [p for p in profiles if p.name == name]
+        if matched:
+            logger.info(f"[Manager] 设备类型已指定：{name}")
+            return matched
+        logger.warning(
+            f"[Manager] CAN 设置里的设备类型「{name}」不在 can_driver.json 中，回退为自动识别"
+        )
+        return profiles
+
+    @property
+    def device_opened(self) -> bool:
+        """物理设备是否已成功打开（用于区分「没找到盒子」与「通道初始化失败」）"""
+        return self._device_opened
+
+    @property
+    def profile(self) -> DriverProfile:
+        """当前生效的驱动档案"""
+        return self._profile
 
     def initialize(self) -> bool:
         return True
 
-    def _load_dll(self):
-        if self._dll is not None:
-            return
-        import ctypes, os
+    def _load_dll(self, profile: Optional[DriverProfile] = None) -> bool:
+        """按驱动档案加载 ControlCAN.dll；档案没指定 DLL 时走原来的搜索路径。"""
+        profile = profile or self._profile
+        candidates = ([profile.dll] if profile.dll else []) + list(_DLL_SEARCH_PATHS)
         loaders = [
             lambda p: ctypes.WinDLL(p),
             lambda p: ctypes.cdll.LoadLibrary(p),
         ]
         last_err = None
-        for path in _DLL_SEARCH_PATHS:
+        for path in candidates:
             if not os.path.exists(path):
                 logger.debug(f"[Manager] ControlCAN.dll 不存在: {path}")
                 continue
@@ -364,32 +475,47 @@ class ZLGAdapterManager:
             for i, loader in enumerate(loaders):
                 try:
                     self._dll = loader(path)
-                    logger.info(f"[Manager] ControlCAN.dll 加载成功({i}): {path}")
-                    return
+                    self._dll_path = path
+                    logger.info(
+                        f"[Manager] ControlCAN.dll 加载成功({i}): {path}"
+                        f"（档案：{profile.name}）"
+                    )
+                    return True
                 except Exception as e:
                     last_err = e
                     logger.debug(f"[Manager] 加载方式{i}失败: {path}, {e}")
-        raise ZLGAdapterError(
-            f"[Manager] 无法加载 ControlCAN.dll（最后错误: {last_err}）"
+        logger.error(
+            f"[Manager] 无法加载 ControlCAN.dll"
+            f"（档案 {profile.name}，最后错误: {last_err}）"
         )
+        return False
 
     def _find_usb_device(self) -> int:
-        """检测连接的USB设备数量，返回找到的设备数"""
+        """枚举设备：只有档案声明支持时才调用（签名在不同驱动里不一样）"""
+        probe = getattr(self._profile, 'usb_probe', 'none')
+        if probe != USB_PROBE_FIND2:
+            # 周立功 ControlCAN.dll 根本没导出这个函数；创芯的是单参数
+            # PVCI_BOARD_INFO1，按老代码 (数组, 数量) 两参数调用会写穿缓冲区。
+            logger.info("[Manager] 该驱动档案不做 USB 枚举，直接尝试 VCI_OpenDevice")
+            return -1
+
+        fn = getattr(self._dll, 'VCI_FindUsbDevice2', None)
+        if fn is None:
+            logger.warning("[Manager] 档案要求 VCI_FindUsbDevice2，但 DLL 未导出")
+            return -1
         try:
             buf_size = 50
-            buf = (ctypes.c_uint * buf_size)()
-            count = self._dll.VCI_FindUsbDevice(buf, buf_size)
-            logger.info(f"[Manager] VCI_FindUsbDevice: 找到 {count} 个USB设备")
-            if count > 0:
-                for i in range(min(count, buf_size)):
-                    info = VCI_BOARD_INFO()
-                    self._dll.VCI_GetBoardInfo(i, ctypes.byref(info))
-                    serial = ''.join(chr(c) for c in info.str_Serial_Num if c > 0)
-                    hw_type = ''.join(chr(c) for c in info.str_hw_Type if c > 0).strip()
-                    logger.info(f"[Manager] 设备{i}: 类型={hw_type}, 串号={serial}, CAN口={info.can_Num}")
+            buf = (VCI_BOARD_INFO * buf_size)()
+            count = int(fn(buf))
+            logger.info(f"[Manager] VCI_FindUsbDevice2: 找到 {count} 个USB设备")
+            for i in range(max(0, min(count, buf_size))):
+                info = buf[i]
+                serial = ''.join(chr(c) for c in info.str_Serial_Num if c > 0)
+                hw_type = ''.join(chr(c) for c in info.str_hw_Type if c > 0).strip()
+                logger.info(f"[Manager] 设备{i}: 类型={hw_type}, 串号={serial}, CAN口={info.can_Num}")
             return count
         except Exception as e:
-            logger.warning(f"[Manager] VCI_FindUsbDevice 异常: {e}")
+            logger.warning(f"[Manager] VCI_FindUsbDevice2 异常: {e}")
             return -1
 
     def _try_open_device(self, dev_type, dev_type_name, dev_index=0) -> bool:
@@ -406,29 +532,37 @@ class ZLGAdapterManager:
         return False
 
     def _open_device(self) -> bool:
-        """打开物理设备（尝试多种设备类型，只执行一次）"""
+        """打开物理设备（按驱动档案依次尝试，只执行一次）"""
         if self._device_opened:
             return True
 
-        self._load_dll()
+        self.last_error = ""
+        loaded_any = False
+        for profile in self._profiles:
+            self._profile = profile
+            if not self._load_dll(profile):
+                continue
+            loaded_any = True
 
-        # 尝试检测USB设备（部分旧版本DLL没有此函数，跳过即可）
-        found = self._find_usb_device()
-        if found == 0:
-            logger.warning("[Manager] VCI_FindUsbDevice 未检测到设备（旧版DLL可能不支持此函数），将直接尝试 VCI_OpenDevice")
-        elif found < 0:
-            logger.warning("[Manager] VCI_FindUsbDevice 执行失败（旧版DLL可能不支持），将直接尝试 VCI_OpenDevice")
+            # 尝试检测USB设备（档案声明不支持就不调，避免签名不符写穿缓冲区）
+            found = self._find_usb_device()
+            if found == 0:
+                logger.warning("[Manager] 驱动没枚举到USB设备，仍直接尝试 VCI_OpenDevice")
+            elif found < 0:
+                logger.info("[Manager] 跳过USB枚举，直接尝试 VCI_OpenDevice")
 
-        # 关闭之前可能残留的打开状态
-        try:
-            self._dll.VCI_CloseDevice(self._dev_type, 0)
-            time.sleep(0.3)
-        except Exception:
-            pass
+            # 关闭之前可能残留的打开状态
+            try:
+                self._dll.VCI_CloseDevice(VCI_USBCAN2, 0)
+                time.sleep(0.2)
+            except Exception:
+                pass
 
-        # 尝试每种设备类型
-        for dev_type, dev_type_name in self.DEVICE_TYPES:
-            if self._try_open_device(dev_type, dev_type_name):
+            for dev_type in profile.device_types:
+                dev_type_name = self.DEVICE_TYPE_NAMES.get(dev_type, f"TYPE{dev_type}")
+                if not self._try_open_device(dev_type, dev_type_name):
+                    continue
+
                 self._device_opened = True
 
                 # 读取设备信息
@@ -438,13 +572,32 @@ class ZLGAdapterManager:
                         if adapter.device_info is None:
                             adapter.device_info = board_info
 
+                # 把生效的档案同步给已创建的通道（决定批量帧上限）
+                for adapter in self.adapters.values():
+                    adapter.profile = profile
+
+                logger.info(
+                    f"[Manager] 使用驱动：{board_info.device_type if board_info else profile.name}"
+                    f"（DLL={self._dll_path}）"
+                )
                 return True
 
-        # 所有类型都失败，检查常见原因
-        logger.error("[Manager] 所有设备类型都无法打开，可能原因：")
-        logger.error("  1. 设备已被CANTest/ZCANpro等软件占用 → 请先关闭其他程序")
-        logger.error("  2. USB驱动未正确安装 → 请重新安装ControlCAN驱动")
-        logger.error("  3. 设备被拔出 → 请检查USB连接")
+            logger.warning(f"[Manager] 档案 {profile.name} 打不开设备，尝试下一个档案")
+
+        # 全部失败：档案/指针回落到第一个，避免上层读到"最后尝试的那个"假象
+        if len(self._profiles) > 1:
+            self._profile = self._profiles[0]
+
+        # 所有档案都失败：记录一句可展示给用户的结论，并检查常见原因
+        if not loaded_any:
+            self.last_error = "无法加载 CAN 驱动库（ControlCAN.dll 缺失或被占用）"
+        else:
+            tried = "、".join(p.name for p in self._profiles)
+            self.last_error = f"未找到可用 CAN 盒（已尝试：{tried}）"
+        logger.error("[Manager] 所有驱动档案都无法打开设备，可能原因：")
+        logger.error("  1. CAN 盒未插好 / 驱动未安装 → 设备管理器里应能看到对应设备")
+        logger.error("  2. 设备已被其他软件占用 → 请关闭 CANTest / ZCANPRO / 其它页签")
+        logger.error("  3. 换了一台盒子但 can_driver.json 没指向它的 ControlCAN.dll")
         logger.error("  4. 需要管理员权限 → 请右键以管理员身份运行")
         return False
 
@@ -465,12 +618,13 @@ class ZLGAdapterManager:
         phys_channel = channel - 1  # 逻辑通道1→物理0, 逻辑通道2→物理1
         if phys_channel in self.adapters:
             adapter = self.adapters[phys_channel]
+            adapter.profile = self._profile
             # 复用时同步波特率，避免重连后沿用旧配置
             if adapter.baudrate != baudrate:
                 logger.info(f"通道{channel}适配器复用，波特率更新: {adapter.baudrate} -> {baudrate}")
                 adapter.baudrate = baudrate
             return adapter
-        adapter = ZLGAdapter(channel=phys_channel, baudrate=baudrate)
+        adapter = ZLGAdapter(channel=phys_channel, baudrate=baudrate, profile=self._profile)
         self.adapters[phys_channel] = adapter
         return adapter
 

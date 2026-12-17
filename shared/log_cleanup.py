@@ -15,6 +15,11 @@ from typing import Tuple
 
 logger = logging.getLogger(__name__)
 
+# 刷写现场日志（失败/停止时保留的那一份）是排障证据：
+# 保留期单独放宽，别跟着日常日志 7 天一起清掉。
+_FLASH_SCENE_PREFIXES = ("flash_失败_", "flash_已停止_")
+_FLASH_SCENE_KEEP_DAYS = 90
+
 
 def cleanup_log_directory(
     log_dir: str,
@@ -36,7 +41,9 @@ def cleanup_log_directory(
     if not log_path.is_dir():
         return 0, 0
 
-    cutoff = time.time() - days_to_keep * 24 * 3600
+    now = time.time()
+    cutoff = now - days_to_keep * 24 * 3600
+    scene_cutoff = now - _FLASH_SCENE_KEEP_DAYS * 24 * 3600
     max_bytes = int(max_file_size_mb * 1024 * 1024)
 
     deleted = 0
@@ -53,8 +60,11 @@ def cleanup_log_directory(
             size = f.stat().st_size
             mtime = f.stat().st_mtime
 
-            # 1) 超过保留天数 → 删除
-            if mtime < cutoff:
+            # 1) 超过保留天数 → 删除（刷写现场日志用更长的保留期）
+            expire_at = (
+                scene_cutoff if f.name.startswith(_FLASH_SCENE_PREFIXES) else cutoff
+            )
+            if mtime < expire_at:
                 f.unlink()
                 deleted += 1
                 freed += size

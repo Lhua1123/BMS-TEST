@@ -1,0 +1,26 @@
+{
+  "_说明": "可选文件。程序首次运行会自动在当前目录生成 can_driver.json；删掉它就是内置默认（周立功 + exe 内置创芯库）。profiles 按顺序尝试，第一个能打开设备的生效。",
+  "_字段": {
+    "name": "显示用的名字",
+    "dll": "bundled = 用 exe 内置的创芯驱动库；相对文件名 = 程序目录下的同名 DLL；绝对路径 = 指定文件；留空 = 走周立功默认搜索路径",
+    "device_types": "尝试的设备类型，创芯/周立功 USBCAN-II 都是 4",
+    "usb_probe": "none = 不枚举直接 OpenDevice（周立功 DLL 没有枚举函数，用它）；find2 = 调 VCI_FindUsbDevice2（创芯有）",
+    "max_batch_frames": "每次 VCI_Transmit 最多下发多少连续帧；0 = 不限制（周立功），创芯建议 8~16"
+  },
+  "profiles": [
+    {
+      "name": "周立功 USBCAN-II",
+      "device_types": [4, 3],
+      "usb_probe": "none",
+      "max_batch_frames": 0
+    },
+    {
+      "name": "创芯 CANalyst-II（顶配 CAN 分析仪）",
+      "dll": "bundled",
+      "device_types": [4],
+      "usb_probe": "find2",
+      "max_batch_frames": 16,
+      "note": "不支持 10K 以下波特率；单帧/小批下发更稳。要改用厂家目录里那份 DLL，把 dll 改成绝对路径"
+    }
+  ]
+}

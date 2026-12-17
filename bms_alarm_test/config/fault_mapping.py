@@ -91,7 +91,7 @@ RESERVED_FAULT_CODES = {48, 53, 54, 58, 66, 67, 69, 70, 73, 77, 96}
 # 共有故障码（需要在NBCMU和SBCMU两个域各测一次）
 SHARED_FAULT_CODES = {57, 68, 71, 81}
 
-# 继电器故障码（特殊期望值：1=开路，2=粘连，不是故障等级）
+# 继电器故障码（特殊期望值：1=开路 can not close，2=粘连 can not open，不是故障等级）
 RELAY_FAULT_CODES = {59, 60, 62, 63}
 
 
@@ -224,7 +224,8 @@ class FaultMapping:
             Fault(74, "环境温度过高1级", 1, FaultDomain.NBCMU, 1, 74, "NBCMU01_AmbientTemp_HighWarning", 1, None, None, 1, "温度"),
             Fault(75, "环境温度过高2级", 2, FaultDomain.NBCMU, 2, 75, "NBCMU01_AmbientTemp_HighWarning", 2, None, None, 2, "温度"),
             Fault(76, "环境温度过高3级", 3, FaultDomain.NBCMU, 3, 76, "NBCMU01_AmbientTemp_HighWarning", 3, None, None, 3, "温度"),
-            # 环境温度过低2-3级
+            # 环境温度过低1-3级
+            Fault(77, "环境温度过低1级", 1, FaultDomain.NBCMU, 1, 77, "NBCMU01_AmbientTemp_LowWarning", 1, None, None, 1, "温度"),
             Fault(78, "环境温度过低2级", 2, FaultDomain.NBCMU, 2, 78, "NBCMU01_AmbientTemp_LowWarning", 2, None, None, 2, "温度"),
             Fault(79, "环境温度过低3级", 3, FaultDomain.NBCMU, 3, 79, "NBCMU01_AmbientTemp_LowWarning", 3, None, None, 3, "温度"),
             # 温度采集线故障（共有故障，NBCMU版本）
@@ -272,8 +273,14 @@ class FaultMapping:
             Fault(52, "SOH过低1级", 1, FaultDomain.NBCMU, 1, 52, "NBCMU01_SOH_LowWarning", 1, None, None, 1, "其他"),
             Fault(55, "簇高压互锁故障", 3, FaultDomain.NBCMU, 3, 55, "NBCMU01_HVIL_Fault", 1, "BMS_HVIL_Fault", 1, 3, "其他"),
             Fault(56, "熔断器故障", 3, FaultDomain.NBCMU, 3, 56, "NBCMU01_Fuse_Fault", 1, None, None, 3, "其他"),
+            # 供电电压过高1-3级（共有故障，NBCMU版本）
+            Fault(66, "供电电压过高1级[NBCMU]", 1, FaultDomain.NBCMU, 1, 66, "NBCMU01_SupplyVolt_HighWarning", 1, "BMS_NBCMU{idx}_SupplyVoltFault", 1, 1, "其他"),
+            Fault(67, "供电电压过高2级[NBCMU]", 2, FaultDomain.NBCMU, 2, 67, "NBCMU01_SupplyVolt_HighWarning", 2, "BMS_NBCMU{idx}_SupplyVoltFault", 1, 2, "其他"),
             # 供电电压过高3级（共有故障，NBCMU版本）
             Fault(68, "供电电压过高3级[NBCMU]", 3, FaultDomain.NBCMU, 3, 68, "NBCMU01_SupplyVolt_HighWarning", 3, "BMS_NBCMU{idx}_SupplyVoltFault", 1, 3, "其他"),
+            # 供电电压过低1-3级（共有故障，NBCMU版本）
+            Fault(69, "供电电压过低1级[NBCMU]", 1, FaultDomain.NBCMU, 1, 69, "NBCMU01_SupplyVolt_LowWarning", 1, "BMS_NBCMU{idx}_SupplyVoltFault", 1, 1, "其他"),
+            Fault(70, "供电电压过低2级[NBCMU]", 2, FaultDomain.NBCMU, 2, 70, "NBCMU01_SupplyVolt_LowWarning", 2, "BMS_NBCMU{idx}_SupplyVoltFault", 1, 2, "其他"),
             # 供电电压过低3级（共有故障，NBCMU版本）
             Fault(71, "供电电压过低3级[NBCMU]", 3, FaultDomain.NBCMU, 3, 71, "NBCMU01_SupplyVolt_LowWarning", 3, "BMS_NBCMU{idx}_SupplyVoltFault", 1, 3, "其他"),
             # 供电电压过高3级（SBCMU版本）

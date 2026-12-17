@@ -1,5 +1,6 @@
 """Excel 接收 CAN 协议模板：读写与示例生成"""
 
+import re
 from typing import Dict, List, Optional, Tuple
 
 import openpyxl
@@ -12,7 +13,7 @@ SHEET_MSG = "报文"
 SHEET_SIG = "信号"
 SHEET_DOC = "说明"
 
-MSG_HEADERS = ["报文ID", "报文名称", "期望DLC", "必须出现", "说明"]
+MSG_HEADERS = ["报文ID", "报文名称", "期望DLC", "必须出现", "说明", "来源"]
 SIG_HEADERS = [
     "报文ID",
     "信号名",
@@ -33,8 +34,8 @@ _HEADER_FONT = Font(color="FFFFFF", bold=True)
 def _norm_id(value) -> int:
     if value is None or value == "":
         raise ValueError("报文ID为空")
-    if isinstance(value, int):
-        return value
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     s = str(value).strip().replace("0x", "").replace("0X", "").replace(" ", "")
     if s.endswith("x") or s.endswith("X"):
         s = s[:-1]
@@ -57,6 +58,29 @@ def _norm_float(value, default: float = 0.0) -> float:
         return float(value)
     except Exception:
         return default
+
+
+def _normalize_note_and_origin(raw_note, raw_origin) -> Tuple[str, str]:
+    note = "" if raw_note is None else str(raw_note)
+    origin = (
+        "template"
+        if raw_origin in (None, "")
+        else str(raw_origin).strip().lower()
+    )
+    legacy = re.match(
+        r"^DBC:[0-9A-Fa-f]+(?:→BUS:[0-9A-Fa-f]+)?(?:\s+node=(.*))?$",
+        note.strip(),
+    )
+    if legacy:
+        node = (legacy.group(1) or "").strip()
+        note = " · ".join(part for part in (f"node={node}" if node else "", "DBC导入") if part)
+        if origin == "template":
+            origin = "dbc"
+    if origin == "template" and "按实报补齐" in note:
+        origin = "observed"
+    if origin not in ("template", "dbc", "excel", "manual", "observed", "sample"):
+        origin = "template"
+    return note, origin
 
 
 def _style_header(ws, headers: List[str]) -> None:
@@ -116,6 +140,7 @@ def load_template_excel(path: str) -> TemplateBook:
         col_dlc = idx.get("期望dlc", idx.get("dlc", 3))
         col_req = idx.get("必须出现", idx.get("必须", 4))
         col_note = idx.get("说明", idx.get("备注", 5))
+        col_origin = idx.get("来源", idx.get("origin", 6))
         for row in range(2, ws_msg.max_row + 1):
             raw_id = ws_msg.cell(row, col_id).value
             if raw_id is None or str(raw_id).strip() == "":
@@ -130,13 +155,18 @@ def load_template_excel(path: str) -> TemplateBook:
                 dlc = int(float(dlc_raw)) if dlc_raw not in (None, "") else 8
             except Exception:
                 dlc = 8
+            note_val, origin = _normalize_note_and_origin(
+                ws_msg.cell(row, col_note).value,
+                ws_msg.cell(row, col_origin).value,
+            )
             book.add_message(
                 MessageTemplate(
                     msg_id=msg_id,
                     name="" if name is None else str(name).strip(),
                     expected_dlc=dlc,
                     required=_norm_bool(ws_msg.cell(row, col_req).value, True),
-                    note="" if ws_msg.cell(row, col_note).value is None else str(ws_msg.cell(row, col_note).value),
+                    note=note_val,
+                    origin=origin,
                 )
             )
 
@@ -211,13 +241,14 @@ def save_template_excel(book: TemplateBook, path: str, with_doc: bool = True) ->
             ["用途", "作为「协议核对」Tab 的判断标准：实报 ID/DLC/信号位段与此表对照"],
             ["报文ID", "十六进制，可写 18A2F2F2 或 0x18A2F2F2"],
             ["期望DLC", "数据字节数，通常为 8"],
-            ["必须出现", "是：日志/采集中缺失则报异常；否：允许不出现"],
+            ["必须出现", "是：缺失判异常；否：不判异常，但缺失时仍给汇总警告"],
+            ["来源", "template/excel/dbc/manual/observed；按实报补齐的 observed 行不算协议模板命中"],
             ["信号表", "可为空；为空时只核 ID + DLC"],
             ["起始位", "Intel：信号 LSB 的 bit 序号；Motorola：信号 MSB 的 bit 序号（Vector DBC 习惯）"],
             ["字节序", "Intel（@1 小端）或 Motorola（@0 大端，按 DBC 锯齿位序）"],
             ["DBC导入", "编辑器「导入 DBC」默认把 0x98… 映射为总线 0x18…（&0x1FFFFFFF），可在表中改"],
             ["类型", "uint / int（int 表示有符号）"],
-            ["核对规则", "1) 实报ID是否在模板 2) 必须出现的ID是否缺失 3) DLC是否一致 4) 信号位段是否可解码"],
+            ["核对规则", "1) 实报ID是否在模板 2) 必须报文是否缺失 3) DLC是否一致 4) 信号位段是否可解码 5) 协议模板是否至少命中一条"],
         ]
         for r in doc_rows:
             ws_doc.append(r)
@@ -234,6 +265,7 @@ def save_template_excel(book: TemplateBook, path: str, with_doc: bool = True) ->
                 msg.expected_dlc,
                 "是" if msg.required else "否",
                 msg.note,
+                msg.origin,
             ]
         )
     _autosize(ws_msg)
@@ -331,6 +363,7 @@ def build_sample_template(asc_path: Optional[str] = None) -> TemplateBook:
                 expected_dlc=8,
                 required=True,
                 note="示例",
+                origin="sample",
             )
         )
         for sig in example_signals.get(msg_id, []):

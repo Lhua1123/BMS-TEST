@@ -21,6 +21,8 @@ class ConfigKeys:
     CHANNEL2_PARAMS = "channel2_params"
     INNER_CHANNEL = "inner_channel"
     OUTER_CHANNEL = "outer_channel"
+    CAN_DEVICE_PROFILE = "can_device_profile"
+    FLASH_CHANNEL = "flash_channel"
 
     # ========== BMS地址配置 ==========
     NBCMU_ADDRESS = "nbcmu_address"

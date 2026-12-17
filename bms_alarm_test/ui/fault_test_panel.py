@@ -5,7 +5,7 @@
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QLabel, QPushButton, QSpinBox, QComboBox, QTableWidget, QTableWidgetItem,
     QHeaderView, QProgressBar, QTextEdit, QLineEdit, QSplitter, QCheckBox,
-    QAbstractItemView, QInputDialog, QMessageBox)
+    QAbstractItemView, QInputDialog, QMessageBox, QMenu)
 from typing import Optional
 from PyQt5.QtCore import Qt, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QFont, QColor
@@ -196,12 +196,12 @@ class FaultTestPanel(QWidget):
         self.fail_handling_combo.addItems(["跳过继续", "中断测试"])
         layout.addWidget(_fill(self.fail_handling_combo, 120), 1, 3)
 
-        # 是否读取对外报文（对外无报文时可取消勾选，跳过对外回读验证）
+        # 是否读取对外报文（默认关闭，需要对外验证时勾选）
         self.read_outer_check = QCheckBox("读取对外报文（对外验证）")
-        self.read_outer_check.setChecked(True)
+        self.read_outer_check.setChecked(False)
         self.read_outer_check.setToolTip(
             "勾选时读取对外CAN报文做对外验证（SysFailSta/对外specific/Warning汇总）。\n"
-            "若测试时对外无报文，可不勾选，跳过对外回读。"
+            "默认为不勾选：对外无报文时跳过对外回读。"
         )
         layout.addWidget(self.read_outer_check, 1, 4, 1, 2)
 
@@ -443,6 +443,9 @@ class FaultTestPanel(QWidget):
 
         # 测试范围选择
         self.fault_range_combo.currentTextChanged.connect(self.on_test_range_changed)
+
+        # 测试详情右键菜单：手动清空
+        self._install_detail_context_menu()
 
     def show_clearing_state(self, clearing: bool):
         """一键清除所有故障时显示/恢复清除进度状态（由顶部栏调用）"""
@@ -1377,6 +1380,37 @@ class FaultTestPanel(QWidget):
             cursor.movePosition(cursor.Start)
             cursor.movePosition(cursor.Down, cursor.KeepAnchor, max_lines // 2)
             cursor.removeSelectedText()
+
+    def _install_detail_context_menu(self):
+        """测试详情区（日志/明细表）右键菜单：手动清空数据"""
+        for widget in (self.log_text, self.detail_table):
+            for target in (widget, widget.viewport()):
+                target.setContextMenuPolicy(Qt.CustomContextMenu)
+                target.customContextMenuRequested.connect(self._show_detail_menu)
+
+    def _show_detail_menu(self, pos):
+        sender = self.sender()
+        is_log = sender is self.log_text or (
+            sender is not None and sender.parent() is self.log_text
+        )
+        # 日志区保留 QTextEdit 自带的复制/全选菜单，只追加「清空数据」
+        menu = self.log_text.createStandardContextMenu() if is_log else QMenu(self)
+        if is_log:
+            menu.addSeparator()
+        action = menu.addAction("清空数据")
+        action.triggered.connect(self.clear_detail_data)
+        if sender is not None:
+            menu.exec_(sender.mapToGlobal(pos))
+
+    def clear_detail_data(self):
+        """手动清空测试详情（测试进行中不允许，避免与实时结果混在一起）"""
+        if self.fault_engine and getattr(self.fault_engine, "is_running", False):
+            self.log_message("测试进行中，无法清空数据，请先停止测试", "WARNING")
+            return
+        self.test_results.clear()
+        self.log_text.clear()
+        self.detail_table.setRowCount(0)
+        self.stat_label.setText("通过: 0  失败: 0  跳过: 0")
 
     def reset(self):
         """重置面板"""

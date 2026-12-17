@@ -35,9 +35,9 @@ from protocol_check.dbc_import import parse_dbc_file
 from protocol_check.excel_template import load_template_excel, save_template_excel
 from protocol_check.models import CanFrame, MessageTemplate, SignalTemplate, TemplateBook
 from shared.style import themed_qss
+from shared.table_style import fit_header_widths
 from tabs.protocol_check_ui import (
     FONT_BODY,
-    FONT_MONO,
     FONT_MONO_BOLD,
     btn,
     common_qss,
@@ -51,7 +51,7 @@ from tabs.protocol_check_ui import (
 
 logger = logging.getLogger(__name__)
 
-MSG_COL = ["总线ID", "DBC原ID", "名称", "期望DLC", "必须出现", "信号数", "备注"]
+MSG_COL = ["总线ID", "名称", "期望DLC", "必须出现", "信号数", "备注"]
 SIG_COL = ["信号名", "起始位", "长度", "字节序", "类型", "因子", "偏移", "单位", "备注"]
 
 
@@ -82,6 +82,7 @@ class ProtocolTemplateDialog(QDialog):
         self._ref_dir = ref_dir
         self._sample_path = sample_path
         self._selected_msg_id: Optional[int] = None
+        self._row_msg_ids: List[int] = []
 
         self._init_ui()
         self._fill_message_table()
@@ -96,7 +97,8 @@ class ProtocolTemplateDialog(QDialog):
         return self._book_path
 
     def accept(self):
-        self._commit_tables_into_book()
+        if not self._commit_tables_into_book():
+            return
         super().accept()
 
     # ───────── UI ─────────
@@ -268,7 +270,7 @@ class ProtocolTemplateDialog(QDialog):
 
         self.tbl_signals = QTableWidget(0, len(SIG_COL))
         self.tbl_signals.setHorizontalHeaderLabels(SIG_COL)
-        style_table(self.tbl_signals, min_h=100)
+        style_table(self.tbl_signals, min_h=100, extended_selection=True)
         self.tbl_signals.setEditTriggers(
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
         )
@@ -298,28 +300,21 @@ class ProtocolTemplateDialog(QDialog):
         self._refresh_path_label()
         self.tbl_template.blockSignals(True)
         self.tbl_template.setRowCount(0)
+        self._row_msg_ids = []
         book = self._book
         if book:
             msgs = sorted(book.messages.values(), key=lambda m: m.msg_id)
             self.tbl_template.setRowCount(len(msgs))
-            # 列对齐约定：0,1 ID 居中等宽；2 名称左；3-5 居中；6 备注左
+            # 列对齐约定：ID/DLC/数量居中，名称与备注左对齐
             for r, m in enumerate(msgs):
-                dbc_orig = ""
-                note = m.note or ""
-                if "DBC:" in note:
-                    try:
-                        part = note.split("DBC:", 1)[1]
-                        dbc_orig = part.split("→")[0].split()[0]
-                    except Exception:
-                        dbc_orig = ""
+                self._row_msg_ids.append(m.msg_id)
                 items = [
                     make_item(f"{m.msg_id:X}", Qt.AlignCenter, mono=True, bold=True),
-                    make_item(dbc_orig, Qt.AlignCenter, mono=True),
                     make_item(m.name, Qt.AlignLeft | Qt.AlignVCenter),
                     make_item(str(m.expected_dlc), Qt.AlignCenter, mono=True),
                     make_item("是" if m.required else "否", Qt.AlignCenter),
                     make_item(str(len(m.signals)), Qt.AlignCenter, mono=True),
-                    make_item(note, Qt.AlignLeft | Qt.AlignVCenter),
+                    make_item(m.note or "", Qt.AlignLeft | Qt.AlignVCenter),
                 ]
                 for c, item in enumerate(items):
                     self.tbl_template.setItem(r, c, item)
@@ -328,12 +323,8 @@ class ProtocolTemplateDialog(QDialog):
             self.tbl_template.item(r, 0).text()
             for r in range(self.tbl_template.rowCount()) if self.tbl_template.item(r, 0)
         ]
-        dbc_ids = [
-            self.tbl_template.item(r, 1).text()
-            for r in range(self.tbl_template.rowCount()) if self.tbl_template.item(r, 1)
-        ]
         self.tbl_template.setColumnWidth(0, hex_col_width(bus_ids, FONT_MONO_BOLD, 104))
-        self.tbl_template.setColumnWidth(1, hex_col_width(dbc_ids, FONT_MONO, 92))
+        fit_header_widths(self.tbl_template)
         self.tbl_template.blockSignals(False)
 
     def _commit_tables_into_book(self):
@@ -341,27 +332,47 @@ class ProtocolTemplateDialog(QDialog):
         if not self._book:
             self._book = TemplateBook()
         old = self._book.messages
+        old_row_ids = list(self._row_msg_ids)
         new_map: Dict[int, MessageTemplate] = {}
+        new_row_ids: List[int] = []
         for r in range(self.tbl_template.rowCount()):
             id_item = self.tbl_template.item(r, 0)
             id_txt = (id_item.text() if id_item else "").strip()
-            name = self.tbl_template.item(r, 2).text() if self.tbl_template.item(r, 2) else ""
-            dlc_txt = self.tbl_template.item(r, 3).text() if self.tbl_template.item(r, 3) else "8"
-            req_txt = self.tbl_template.item(r, 4).text() if self.tbl_template.item(r, 4) else "是"
-            note = self.tbl_template.item(r, 6).text() if self.tbl_template.item(r, 6) else ""
+            name = self.tbl_template.item(r, 1).text() if self.tbl_template.item(r, 1) else ""
+            dlc_txt = self.tbl_template.item(r, 2).text() if self.tbl_template.item(r, 2) else "8"
+            req_txt = self.tbl_template.item(r, 3).text() if self.tbl_template.item(r, 3) else "是"
+            note = self.tbl_template.item(r, 5).text() if self.tbl_template.item(r, 5) else ""
             if not id_txt:
-                continue
+                QMessageBox.warning(self, "模板格式错误", f"第 {r + 1} 行报文ID为空")
+                return False
             try:
                 msg_id = int(id_txt.replace("0x", "").replace("0X", ""), 16)
             except Exception:
-                continue
+                QMessageBox.warning(
+                    self,
+                    "模板格式错误",
+                    f"第 {r + 1} 行报文ID无效：{id_txt}",
+                )
+                return False
+            if msg_id in new_map:
+                QMessageBox.warning(
+                    self,
+                    "模板格式错误",
+                    f"第 {r + 1} 行报文ID 0x{msg_id:X} 重复",
+                )
+                return False
             try:
                 dlc = int(float(dlc_txt))
             except Exception:
                 dlc = 8
             required = str(req_txt).strip() in ("是", "Y", "y", "1", "true", "True")
-            prev = old.get(msg_id)
+            previous_id = old_row_ids[r] if r < len(old_row_ids) else msg_id
+            prev = old.get(previous_id)
+            if prev is None:
+                prev = old.get(msg_id)
             signals = list(prev.signals) if prev else []
+            for sig in signals:
+                sig.msg_id = msg_id
             new_map[msg_id] = MessageTemplate(
                 msg_id=msg_id,
                 name=name.strip(),
@@ -369,9 +380,23 @@ class ProtocolTemplateDialog(QDialog):
                 required=required,
                 note=note.strip(),
                 signals=signals,
+                origin=prev.origin if prev else "manual",
             )
+            new_row_ids.append(msg_id)
         self._book.messages = new_map
+        selected_row = None
+        if self._selected_msg_id is not None:
+            try:
+                selected_row = old_row_ids.index(self._selected_msg_id)
+            except ValueError:
+                selected_row = None
+        if selected_row is not None and selected_row < len(new_row_ids):
+            self._selected_msg_id = new_row_ids[selected_row]
+        elif self._selected_msg_id not in new_map:
+            self._selected_msg_id = None
+        self._row_msg_ids = new_row_ids
         self._fill_signal_table()
+        return True
 
     def _fill_signal_table(self):
         self.tbl_signals.blockSignals(True)
@@ -399,9 +424,11 @@ class ProtocolTemplateDialog(QDialog):
             ]
             for c, item in enumerate(items):
                 self.tbl_signals.setItem(r, c, item)
+        fit_header_widths(self.tbl_signals)
         self.lbl_sig_status.setText(
             f"0x{msg.msg_id:X}  {msg.name}  |  信号 {len(sigs)} 条  |  DLC={msg.expected_dlc}"
             f"  |  必须出现={'是' if msg.required else '否'}"
+            f"  |  支持 Ctrl/Shift 多选删除"
         )
         self.tbl_signals.blockSignals(False)
 
@@ -412,21 +439,18 @@ class ProtocolTemplateDialog(QDialog):
             self._selected_msg_id = None
         else:
             r = rows[0].row()
-            item = self.tbl_template.item(r, 0)
-            try:
-                self._selected_msg_id = int((item.text() or "").replace("0x", ""), 16) if item else None
-            except Exception:
+            if r < len(self._row_msg_ids):
+                self._selected_msg_id = self._row_msg_ids[r]
+            else:
                 self._selected_msg_id = None
         self._fill_signal_table()
 
     def _on_msg_item_changed(self, item: QTableWidgetItem):
         if item.column() != 0:
             return
-        try:
-            msg_id = int((item.text() or "").replace("0x", "").replace("0X", ""), 16)
-        except Exception:
-            return
-        self._selected_msg_id = msg_id
+        r = item.row()
+        if 0 <= r < len(self._row_msg_ids):
+            self._selected_msg_id = self._row_msg_ids[r]
         self._fill_signal_table()
 
     def _on_sig_item_changed(self, item: QTableWidgetItem):
@@ -466,7 +490,8 @@ class ProtocolTemplateDialog(QDialog):
             logger.debug(f"信号编辑无效: {e}")
 
     def _on_add_message(self):
-        self._commit_tables_into_book()
+        if not self._commit_tables_into_book():
+            return
         if not self._book:
             self._book = TemplateBook()
         new_id = 0x18FFFF00
@@ -478,6 +503,7 @@ class ProtocolTemplateDialog(QDialog):
             expected_dlc=8,
             required=False,
             note="手动添加",
+            origin="manual",
         )
         self._fill_message_table()
         self.tbl_template.selectRow(self.tbl_template.rowCount() - 1)
@@ -486,15 +512,12 @@ class ProtocolTemplateDialog(QDialog):
         rows = self.tbl_template.selectionModel().selectedRows() if self.tbl_template.selectionModel() else []
         if not rows:
             return
-        self._commit_tables_into_book()
         r = rows[0].row()
-        item = self.tbl_template.item(r, 0)
-        if not item:
+        if not self._commit_tables_into_book():
             return
-        try:
-            msg_id = int(item.text().replace("0x", ""), 16)
-        except Exception:
+        if r >= len(self._row_msg_ids):
             return
+        msg_id = self._row_msg_ids[r]
         self._book.messages.pop(msg_id, None)
         self._selected_msg_id = None
         self._fill_message_table()
@@ -504,7 +527,8 @@ class ProtocolTemplateDialog(QDialog):
         if not self._book or self._selected_msg_id is None:
             QMessageBox.information(self, "添加信号", "请先在报文表中选中一条报文")
             return
-        self._commit_tables_into_book()
+        if not self._commit_tables_into_book():
+            return
         msg = self._book.messages.get(self._selected_msg_id)
         if not msg:
             return
@@ -546,7 +570,8 @@ class ProtocolTemplateDialog(QDialog):
         if not frames:
             QMessageBox.warning(self, "补齐 ID", "请先在主界面导入离线 asc/blf 日志")
             return
-        self._commit_tables_into_book()
+        if not self._commit_tables_into_book():
+            return
         if not self._book:
             self._book = TemplateBook()
         added = 0
@@ -558,9 +583,11 @@ class ProtocolTemplateDialog(QDialog):
                     expected_dlc=fr.dlc or 8,
                     required=False,
                     note="按实报补齐",
+                    origin="observed",
                 )
                 added += 1
         self._fill_message_table()
+        self._fill_signal_table()
         QMessageBox.information(self, "补齐 ID", f"新增 {added} 个实报 ID（默认必须出现=否）")
 
     # ───────── 导入/保存 ─────────
@@ -592,7 +619,8 @@ class ProtocolTemplateDialog(QDialog):
             f"{os.path.basename(path)}\n\n{note_txt}\n\n"
             "已在上方生成可编辑列表：\n"
             "· 默认 ID 已映射为总线 ID（可改）\n"
-            "· 「必须出现」默认=否，请按测试范围改成「是」\n"
+            "· 「必须出现」默认=否；缺失会给警告，勾成「是」则判异常\n"
+            "· 实报若未命中任何协议模板报文，会单独报错\n"
             "· 选中报文后可在下方增删信号\n"
             "· 完成后点「应用」写回主界面",
         )
@@ -616,7 +644,8 @@ class ProtocolTemplateDialog(QDialog):
             QMessageBox.critical(self, "导入失败", str(e))
 
     def _on_save_excel(self):
-        self._commit_tables_into_book()
+        if not self._commit_tables_into_book():
+            return
         path, _ = QFileDialog.getSaveFileName(
             self,
             "保存接收 Excel 模板",

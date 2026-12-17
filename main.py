@@ -1,4 +1,4 @@
-﻿"""
+"""
 BMS测试工具整合版
 统一界面，各功能页独立：某页出错只显示该页的错误占位，不影响其它页。
 
@@ -125,10 +125,11 @@ def _progress(msg: str):
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QTabWidget, QWidget,
-    QVBoxLayout, QLabel, QPushButton, QPlainTextEdit, QProgressBar,
+    QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QPlainTextEdit, QProgressBar,
+    QMessageBox,
 )
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QFont, QIcon
+from PyQt5.QtCore import Qt, QTimer, QPointF, QSize
+from PyQt5.QtGui import QFont, QIcon, QColor, QPainter, QPen, QPixmap
 
 from shared.style import (
     apply_style, COLORS, themed_qss, set_dark_mode, save_dark_mode, is_dark_mode,
@@ -169,6 +170,11 @@ def _make_tab_protocol():
     return ProtocolCheckTab()
 
 
+def _make_tab_flash():
+    from tabs.flash_tab import FlashTab
+    return FlashTab()
+
+
 # 各功能页：key / 显示名 / 工厂（工厂失败时该页显示错误占位，不影响其它页）
 TAB_SPECS = [
     ("convert", "进制转换", _make_tab_convert),
@@ -176,6 +182,7 @@ TAB_SPECS = [
     ("monitor", "BMS监控(L2/L3)", _make_tab_monitor),
     ("alarm", "报警测试", _make_tab_alarm),
     ("protocol", "协议核对", _make_tab_protocol),
+    ("flash", "固件刷写", _make_tab_flash),
 ]
 
 # 预热相邻两页之间的间隔（毫秒）：给事件循环一个让位点，让用户操作不被连成一串
@@ -406,15 +413,48 @@ class TabHost(QWidget):
         self.loaded = False
 
 
-def _theme_btn_qss() -> str:
-    """主题切换按钮：描边小按钮，不抢页面主色"""
+def _corner_btn_qss() -> str:
+    """右上角按钮（CAN 设置 / 主题切换）：描边小按钮，不抢页面主色"""
     return (
         f"QPushButton {{ background-color: {COLORS['bg_panel']}; color: {COLORS['text']}; "
         f"border: 1px solid {COLORS['border']}; border-radius: 4px; "
-        f"padding: 4px 12px; margin: 2px 6px; min-height: 22px; "
+        f"padding: 4px 12px; margin: 2px 5px; min-height: 22px; "
         f"font-size: 10pt; font-weight: bold; }}\n"
         f"QPushButton:hover {{ border-color: {COLORS['accent']}; color: {COLORS['accent']}; }}"
     )
+
+
+def _gear_pixmap(color: str, size: int = 16) -> QPixmap:
+    """画一个齿轮图标（QSS 不能画图标，用 QPainter 生成；颜色随主题传入）"""
+    scale = 3
+    side = size * scale
+    pm = QPixmap(side, side)
+    pm.fill(Qt.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.translate(side / 2.0, side / 2.0)
+    pen = QPen(QColor(color))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    # 8 个齿：从环外沿向外画短粗线
+    pen.setWidthF(side * 0.15)
+    painter.setPen(pen)
+    ring_r = side * 0.28
+    teeth_r = side * 0.42
+    for i in range(8):
+        painter.save()
+        painter.rotate(i * 45)
+        painter.drawLine(QPointF(0, -ring_r), QPointF(0, -teeth_r))
+        painter.restore()
+    # 齿轮环与中心孔
+    pen.setWidthF(side * 0.13)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    painter.drawEllipse(QPointF(0, 0), ring_r, ring_r)
+    painter.drawEllipse(QPointF(0, 0), side * 0.085, side * 0.085)
+    painter.end()
+    pm.setDevicePixelRatio(scale)
+    return pm
 
 
 class MainWindow(QMainWindow):
@@ -435,14 +475,32 @@ class MainWindow(QMainWindow):
         self.tab_widget.setDocumentMode(False)
         self.setCentralWidget(self.tab_widget)
 
-        # 右上角的主题切换按钮：浅色 <-> 深色，选择会记住（见 shared/style.py）
+        # 右上角：CAN 统一设置 + 主题切换（设置按钮在主题按钮左侧）
+        self.can_settings_btn = QPushButton(" CAN 设置")
+        self.can_settings_btn.setCursor(Qt.PointingHandCursor)
+        self.can_settings_btn.setToolTip(
+            "CAN 统一设置：设备类型、各通道波特率、固件刷写通道（报警测试与固件刷写共用）"
+        )
+        self.can_settings_btn.setIconSize(QSize(15, 15))
+        self.can_settings_btn.clicked.connect(self._open_can_settings)
+        themed_qss(self.can_settings_btn, _corner_btn_qss)
+
         self.theme_btn = QPushButton()
         self.theme_btn.setCursor(Qt.PointingHandCursor)
         self.theme_btn.setToolTip("切换浅色 / 深色界面")
         self.theme_btn.clicked.connect(self._toggle_theme)
-        themed_qss(self.theme_btn, _theme_btn_qss)
+        themed_qss(self.theme_btn, _corner_btn_qss)
         self._refresh_theme_button()
-        self.tab_widget.setCornerWidget(self.theme_btn, Qt.TopRightCorner)
+
+        corner_bar = QWidget()
+        corner_bar.setObjectName("cornerBar")
+        corner_lay = QHBoxLayout(corner_bar)
+        corner_lay.setContentsMargins(0, 0, 0, 0)
+        corner_lay.setSpacing(0)
+        corner_lay.addWidget(self.can_settings_btn)
+        corner_lay.addWidget(self.theme_btn)
+        themed_qss(corner_bar, lambda: "QWidget#cornerBar { background: transparent; }")
+        self.tab_widget.setCornerWidget(corner_bar, Qt.TopRightCorner)
 
         self.resize(1400, 1200)
         self._sync_titlebar()
@@ -484,6 +542,19 @@ class MainWindow(QMainWindow):
     def _refresh_theme_button(self):
         # 按钮上写的是「点了会变成什么」
         self.theme_btn.setText("浅色模式" if is_dark_mode() else "深色模式")
+        self.can_settings_btn.setIcon(QIcon(_gear_pixmap(COLORS['accent'])))
+
+    def _open_can_settings(self):
+        """打开统一的 CAN 设置对话框（设备类型 / 通道波特率 / 固件刷写通道）"""
+        try:
+            from bms_alarm_test.config.settings import get_global_settings
+            from tabs.can_settings_dialog import CanSettingsDialog
+            dlg = CanSettingsDialog(self, get_global_settings())
+            dlg.exec_()
+        except Exception:
+            err = traceback.format_exc()
+            logging.error(f"打开 CAN 设置失败:\n{err}")
+            QMessageBox.critical(self, "CAN 设置", f"打开 CAN 设置失败：\n{err}")
 
     def _toggle_theme(self):
         dark = not is_dark_mode()
@@ -653,6 +724,15 @@ class MainWindow(QMainWindow):
                 yield key, host.content
 
     def closeEvent(self, event):
+        for _key, tab in self._iter_loaded_tabs():
+            can_close = getattr(tab, "can_close", None)
+            if can_close is not None:
+                try:
+                    if not can_close():
+                        event.ignore()
+                        return
+                except Exception as e:
+                    logging.warning(f"关闭前检查失败: {e}")
         for key, tab in self._iter_loaded_tabs():
             try:
                 if key == "monitor" and hasattr(tab, "comm"):
@@ -660,6 +740,8 @@ class MainWindow(QMainWindow):
                 elif key == "alarm" and hasattr(tab, "cleanup"):
                     tab.cleanup()
                 elif key == "protocol" and hasattr(tab, "cleanup"):
+                    tab.cleanup()
+                elif key == "flash" and hasattr(tab, "cleanup"):
                     tab.cleanup()
             except Exception as e:
                 logging.warning(f"关闭标签页清理失败 {key}: {e}")
@@ -690,6 +772,20 @@ def main():
         )
     except Exception as e:
         logging.error(f"启动清理失败: {e}")
+
+    _progress("初始化 CAN 驱动配置...")
+    try:
+        from bms_alarm_test.can.controlcan_driver import (
+            ensure_default_config,
+            load_profiles,
+        )
+        created = ensure_default_config()
+        if created:
+            logging.info(f"首次运行已生成 CAN 驱动配置: {created}")
+        for profile in load_profiles():
+            logging.info(f"CAN 驱动档案: {profile.describe()}")
+    except Exception as e:
+        logging.warning(f"CAN 驱动配置初始化失败（不影响启动）: {e}")
 
     # 先立进度窗：主界面要等所有功能页建完才显示，这段等待必须有可见反馈
     splash = StartupSplash()

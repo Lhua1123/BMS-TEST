@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QLabel, QPushButton, QSpinBox, QComboBox, QTableWidget, QTableWidgetItem,
     QHeaderView, QProgressBar, QTextEdit, QLineEdit, QSplitter, QCheckBox,
-    QAbstractItemView, QDoubleSpinBox, QInputDialog, QMessageBox,
+    QAbstractItemView, QDoubleSpinBox, QInputDialog, QMessageBox, QMenu,
 )
 from PyQt5.QtCore import Qt, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor
@@ -184,6 +184,15 @@ class ThresholdTestPanel(QWidget):
         self.wait_spin.setRange(1, 60)
         self.wait_spin.setValue(5)
         layout.addWidget(_fill(self.wait_spin, 90), 1, 3)
+
+        # 是否读取对外报文（与故障码测试一致；默认关闭，需要对外验证时勾选）
+        self.read_outer_check = QCheckBox("读取对外报文（对外验证）")
+        self.read_outer_check.setChecked(False)
+        self.read_outer_check.setToolTip(
+            "勾选时读取对外CAN报文做对外验证（SysFailSta/对外specific/Warning汇总）。\n"
+            "默认为不勾选：对外CAN未接线、收不到报文时跳过对外回读。"
+        )
+        layout.addWidget(self.read_outer_check, 1, 4, 1, 2)
 
         group.setLayout(layout)
         return group
@@ -413,6 +422,7 @@ class ThresholdTestPanel(QWidget):
         self._sig_result.connect(self.on_test_result)
         self._sig_complete.connect(self.on_test_complete)
         self._sig_oper_done.connect(self._on_fault_oper_done)
+        self._install_detail_context_menu()
 
     def _on_domain_changed(self, text: str):
         if text == "NBCMU":
@@ -428,6 +438,10 @@ class ThresholdTestPanel(QWidget):
         if not threshold_engine:
             return
         self._can_manager = getattr(threshold_engine, "can_manager", None)
+        try:
+            threshold_engine.read_outer_messages = self.read_outer_check.isChecked()
+        except Exception:
+            pass
         try:
             threshold_engine.set_callbacks(
                 on_progress_update=lambda p: self._sig_progress.emit(p),
@@ -658,6 +672,70 @@ class ThresholdTestPanel(QWidget):
             return False
         return True
 
+    def _sync_read_outer_option(self, warn: bool = True):
+        """把界面勾选同步到引擎，并提示对外通道是否真的有报文"""
+        if self.threshold_engine is None:
+            return
+        read_outer = self.read_outer_check.isChecked()
+        self.threshold_engine.read_outer_messages = read_outer
+        if not read_outer or not warn:
+            return
+        cm = self._can_manager
+        if cm is None:
+            return
+        try:
+            outer_ch = cm.settings.get_outer_channel()
+            status = cm.get_status(outer_ch)
+            rx = int((getattr(status, "message_count", {}) or {}).get("rx", 0))
+        except Exception:
+            return
+        if rx == 0:
+            self.log_message(
+                f"警告: 对外通道 CH{outer_ch} 尚未收到任何报文，对外验证会全部超时。"
+                f"若本次未接对外 CAN，请取消勾选「读取对外报文（对外验证）」。",
+                "WARNING",
+            )
+
+    def _reset_previous_run(self):
+        """清空上一轮测试的残留：结果列表、明细表、PID 表状态与日志"""
+        self.test_results.clear()
+        self.log_text.clear()
+        self.param_table.setRowCount(0)
+        for row in range(self.pid_table_widget.rowCount()):
+            item = self.pid_table_widget.item(row, 5)
+            if item:
+                item.setText("待测试")
+                item.setForeground(QColor(COLORS["text"]))
+
+    def _install_detail_context_menu(self):
+        """测试详情区（日志/明细表）右键菜单：手动清空数据"""
+        for widget in (self.log_text, self.param_table):
+            for target in (widget, widget.viewport()):
+                target.setContextMenuPolicy(Qt.CustomContextMenu)
+                target.customContextMenuRequested.connect(self._show_detail_menu)
+
+    def _show_detail_menu(self, pos):
+        sender = self.sender()
+        is_log = sender is self.log_text or (
+            sender is not None and sender.parent() is self.log_text
+        )
+        # 日志区保留 QTextEdit 自带的复制/全选菜单，只追加「清空数据」
+        menu = self.log_text.createStandardContextMenu() if is_log else QMenu(self)
+        if is_log:
+            menu.addSeparator()
+        action = menu.addAction("清空数据")
+        action.triggered.connect(self.clear_detail_data)
+        if sender is not None:
+            menu.exec_(sender.mapToGlobal(pos))
+
+    def clear_detail_data(self):
+        """手动清空测试详情（测试进行中不允许，避免与实时结果混在一起）"""
+        if self.threshold_engine and getattr(self.threshold_engine, "is_running", False):
+            self.log_message("测试进行中，无法清空数据，请先停止测试", "WARNING")
+            return
+        self._reset_previous_run()
+        self.stat_label.setText("通过: 0  失败: 0")
+
     def _test_type_key(self) -> str:
         text = self.test_type_combo.currentText()
         return {"上限测试": "upper", "下限测试": "lower", "上下限测试": "both"}.get(text, "both")
@@ -703,11 +781,15 @@ class ThresholdTestPanel(QWidget):
         self._last_project_name = project_name
         self._current_project_name = project_name
 
+        self._sync_read_outer_option(warn=False)
         cfg = self._current_config()
         ok = self.threshold_engine.start_test(pid_codes=codes, **cfg)
         if not ok:
             self.log_message("阈值测试启动失败，请查看日志", "ERROR")
             return
+        # 新一轮测试：清空上一轮残留的日志/明细行/列表状态（与故障码测试一致）
+        self._reset_previous_run()
+        self._sync_read_outer_option()  # 清日志后重新给出对外通道告警
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.btn_step.setEnabled(False)
@@ -752,6 +834,7 @@ class ThresholdTestPanel(QWidget):
         cfg = self._current_config()
         self.btn_step.setEnabled(False)
         self.btn_start.setEnabled(False)
+        self._sync_read_outer_option()
         self.log_message(f"单步测试: {codes[0]}")
 
         def worker():
@@ -778,6 +861,7 @@ class ThresholdTestPanel(QWidget):
         pid_val = item.data(_PID_ROLE)
         pid_code = f"0x{int(pid_val):04X}"
         cfg = self._current_config()
+        self._sync_read_outer_option()
         buttons = self._oper_buttons.get((pid_val, level), [])
         for b in buttons:
             b.setEnabled(False)

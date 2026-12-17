@@ -111,6 +111,8 @@ class ThresholdTestEngine:
         self.verifier = BMSVerifier(can_manager, fault_mapping)
 
         self.is_running = False
+        # 对外回读开关：与故障码测试同义；默认关闭，需以对外 CAN 报文判定时在界面勾选
+        self.read_outer_messages = False
         self.stop_requested = False
         self._current_thread: Optional[threading.Thread] = None
         self.progress = ThresholdTestProgress()
@@ -397,7 +399,20 @@ class ThresholdTestEngine:
         except Exception as e:
             logger.warning(f"扩展环境报文监控失败: {e}")
 
-    def _read_environment_value(self, pid: PIDConfig, domain: str, target_address: int) -> Optional[float]:
+    def _env_unavailable_reason(self, pid: PIDConfig, domain: str, target_address: int) -> Optional[str]:
+        """明确「本来就不支持」的环境值来源，避免误报成读取失败"""
+        spec = self._env_signal_spec(pid, domain, target_address)
+        if spec is None:
+            return "无环境实际值信号（该PID暂不支持动态阈值测试）"
+        return None
+
+    def _env_comes_from_outer(self, pid: PIDConfig, domain: str, target_address: int) -> bool:
+        """环境值是否取自对外报文（压差/温差）"""
+        spec = self._env_signal_spec(pid, domain, target_address)
+        return bool(spec and spec[3] == "outer")
+
+    def _read_environment_value(self, pid: PIDConfig, domain: str, target_address: int,
+                                retries: int = 20) -> Optional[float]:
         spec = self._env_signal_spec(pid, domain, target_address)
         if not spec:
             logger.warning(f"PID 0x{pid.pid:04X} {pid.alarm_category} 无环境实际值信号，暂不支持动态阈值测试")
@@ -410,7 +425,8 @@ class ThresholdTestEngine:
             pass
 
         def _read_signal(message_name: str, signal_name: str, channel: int) -> Optional[float]:
-            for _ in range(6):
+            # NBICU 案例出现过 3s 读不到、下一秒正常：原 6 次(1.5s)太短
+            for _ in range(max(1, int(retries))):
                 if self.stop_requested:
                     return None
                 value = self.can_manager.read_signal(channel, message_name, signal_name)
@@ -595,6 +611,13 @@ class ThresholdTestEngine:
         try:
             raw_trig = self._encode_raw_value(pid, test_val)
             raw_rel = self._encode_raw_value(pid, rel_val)
+            # 其余等级压到「不触发侧」：参数表里未测等级的默认值可能本身就在
+            # 触发侧（如簇总压基值 63.0V 远低于实际 410.6V），不压下去会把结论
+            # 顶到别的等级（实测 L1/L2 报成三级）
+            direction = self._infer_pid_direction(pid)
+            safe = (env_value + self._offset_value * 3.0 if direction == "upper"
+                    else env_value - self._offset_value * 3.0)
+            raw_safe = self._encode_raw_value(pid, safe)
         except Exception as e:
             check = Check(
                 name=f"阈值设置 L{level}",
@@ -605,12 +628,18 @@ class ThresholdTestEngine:
             check.error(str(e))
             return False, check
 
+        for lv in pid.get_supported_levels():
+            if lv == level:
+                continue
+            self._encode_threshold_pair(buf, _FIELD_TRIG[lv], raw_safe)
+            self._encode_threshold_pair(buf, _FIELD_REL[lv], raw_safe)
         self._encode_threshold_pair(buf, _FIELD_TRIG[level], raw_trig)
         self._encode_threshold_pair(buf, _FIELD_REL[level], raw_rel)
 
         check_meta = (
             f"level={level} env={env_value} test={test_val} release={rel_val} "
-            f"raw_trig={raw_trig:#06x} raw_rel={raw_rel:#06x}"
+            f"raw_trig={raw_trig:#06x} raw_rel={raw_rel:#06x} "
+            f"others_safe={safe:g}"
         )
         ok, check = self._send_hex_as_5frames(pid, list(buf), target_address, mode=1)
         check.check_type = CheckType.THRESHOLD_SET
@@ -741,6 +770,53 @@ class ThresholdTestEngine:
             except Exception:
                 faults = []
         return faults[0] if faults else None
+
+    def _domain_mismatch_reason(self, pid: PIDConfig, domain: str) -> Optional[str]:
+        """PID 映射到的故障域与当前测试域不一致时给出原因（阈值会下发到错误节点）"""
+        target = (domain or "NBCMU").upper()
+        domains = set()
+        for lv in pid.get_supported_levels():
+            fault = self._get_fault_for_level(pid, lv)
+            if fault is not None:
+                domains.add(fault.domain)
+        if not domains:
+            return None
+        if domains == {FaultDomain.SBCMU} and target != "SBCMU":
+            return "该PID属于SBCMU域，请把域类型切到 SBCMU（地址177）后测试"
+        if domains == {FaultDomain.NBCMU} and target == "SBCMU":
+            return "该PID属于NBCMU域，请把域类型切到 NBCMU（地址161）后测试"
+        return None
+
+    @staticmethod
+    def _failed_summary(result: TestResult) -> str:
+        """把未通过的检查项压成一行，便于复测与日志对照"""
+        parts = []
+        for c in result.checks:
+            if c.status == CheckStatus.PASSED:
+                continue
+            detail = c.message or f"exp={c.expected_value} act={c.actual_value}"
+            parts.append(f"{c.name}: {detail}")
+        return "；".join(parts) or "未通过"
+
+    def _annotate_err_tab(self, result: TestResult) -> None:
+        """ErrTab 与期望不符时把实际码翻成故障名。
+        台架上常有别的故障同时点亮（实测 F010 L1 读到 50=SOC过低2级、
+        F019 读到 87=与EMS通讯失败），不翻译会被误读成「本 PID 触发异常」。
+        """
+        for c in result.checks:
+            if c.name != "ErrTab验证" or c.status == CheckStatus.PASSED:
+                continue
+            try:
+                code = int(c.actual_value)
+            except (TypeError, ValueError):
+                continue
+            try:
+                fault = self.fault_mapping.get_fault(code)
+            except Exception:
+                fault = None
+            extra = (f"（实际码 {code} = {fault.name}，疑似台架已有其它故障占用）"
+                     if fault is not None else f"（实际码 {code} 不在故障表内）")
+            c.message = (c.message or "") + extra
 
     def _verify_level(self, pid: PIDConfig, level: int, target_address: int, domain: str) -> TestResult:
         """与故障码测试一致：调用 BMSVerifier.verify_fault"""
@@ -904,6 +980,22 @@ class ThresholdTestEngine:
             item.start()
             per_level[lv] = item
 
+        mismatch = self._domain_mismatch_reason(pid, domain)
+        if mismatch:
+            check = Check(
+                name="域类型匹配",
+                check_type=CheckType.THRESHOLD_SET,
+                description="PID 所属域须与当前测试域一致",
+            )
+            check.start()
+            check.fail(mismatch)
+            for item in per_level.values():
+                item.add_check(_copy_check(check))
+                item.complete()
+                self._emit_result(item)
+            logger.warning(f"PID {pid_label} {pid.alarm_category} 跳过：{mismatch}")
+            return list(per_level.values())
+
         try:
             self.can_manager.clear_signal_cache()
         except Exception:
@@ -911,22 +1003,37 @@ class ThresholdTestEngine:
 
         self.progress.current_state = ThresholdTestState.READING_ENV
         self._update_progress()
-        env = self._read_environment_value(pid, domain, target_address)
         env_check = Check(
             name="环境实际值",
             check_type=CheckType.THRESHOLD_SET,
             description="读取动态阈值基准",
             expected_value="可读",
-            actual_value=env,
         )
         env_check.start()
-        if env is None:
-            env_check.fail("环境实际值读取失败")
+        reason = self._env_unavailable_reason(pid, domain, target_address)
+        env = None
+        if reason is None:
+            # 对外环境值（压差 BMS_Msg05 / 温差 BMS_Msg03）即使没勾「对外验证」也先短超时试读：
+            # 帧能收到就直接用，收不到再给「查接线/勾选对外报文」的可操作结论。
+            # 原逻辑只要未勾选就一律判失败，实测把 F003/F008 共 6 条误判成读取失败。
+            outer_env = self._env_comes_from_outer(pid, domain, target_address)
+            short_read = outer_env and not getattr(self, "read_outer_messages", False)
+            env = self._read_environment_value(
+                pid, domain, target_address, retries=8 if short_read else 20
+            )
+            if env is None and short_read:
+                reason = ("对外环境值未收到（请确认对外通道接线/报文，"
+                          "或勾选「读取对外报文（对外验证）」后重测）")
+        env_check.actual_value = env
+        if reason or env is None:
+            env_check.fail(reason or "环境实际值读取失败")
             for item in per_level.values():
                 item.add_check(_copy_check(env_check))
                 item.complete()
                 self._emit_result(item)
-            logger.info(f"PID {pid_label} {pid.alarm_category} 环境实际值读取失败")
+            logger.info(
+                f"PID {pid_label} {pid.alarm_category} 环境实际值不可用：{reason or '读取失败'}"
+            )
             return list(per_level.values())
         env_check.pass_check(f"env={env}", actual_value=env)
 
@@ -952,6 +1059,36 @@ class ThresholdTestEngine:
                 self.progress.current_state = ThresholdTestState.VERIFYING
                 self._update_progress()
                 verify_result = self._verify_level(pid, level, target_address, domain)
+                self._annotate_err_tab(verify_result)
+                # 「无故障码映射」不是触发问题，重发也救不回来，不参与复测
+                has_fault = self._get_fault_for_level(pid, level) is not None
+                if (has_fault and verify_result.overall_status != CheckStatus.PASSED
+                        and not self.stop_requested):
+                    # 单次未触发：实测 F010 L1 一次不报、与之同构的 L2/L3 正常，
+                    # 属阈值帧偶发未生效。自动重发一次再验，结论以复测为准。
+                    first_note = self._failed_summary(verify_result)
+                    logger.warning(
+                        f"PID {pid_label} L{level} 首次未触发，自动复测一次：{first_note}"
+                    )
+                    ok_again, _again_check = self._set_thresholds_for_level(
+                        pid, level, env, target_address
+                    )
+                    if ok_again:
+                        time.sleep(wait_t)
+                        verify_result = self._verify_level(pid, level, target_address, domain)
+                        self._annotate_err_tab(verify_result)
+                        retry_check = Check(
+                            name="触发复测",
+                            check_type=CheckType.THRESHOLD_VERIFICATION,
+                            description="首次未触发→重发阈值→复验",
+                            expected_value="复测通过",
+                        )
+                        retry_check.start()
+                        if verify_result.overall_status == CheckStatus.PASSED:
+                            retry_check.pass_check(f"复测通过；首测未过：{first_note}")
+                        else:
+                            retry_check.fail(f"复测仍未通过；首测未过：{first_note}")
+                        per_level[level].add_check(retry_check)
                 # 合并 verifier 检查项
                 for c in verify_result.checks:
                     per_level[level].add_check(c)

@@ -30,8 +30,8 @@ _LIGHT_COLORS = {
     'row_even': '#f8fafc',       # 表格偶数行
     'row_odd': '#ffffff',        # 表格奇数行
     'header_bg': '#f1f5f9',      # 表头背景
-    'terminal_bg': '#1e293b',    # 终端背景
-    'terminal_text': '#38bdf8',  # 终端文字（天蓝）
+    'terminal_bg': '#ffffff',    # 终端背景
+    'terminal_text': '#1a202c',  # 终端文字
     'selection': '#dbeafe',      # 选中行底色（浅蓝）
     'reg_label': '#666666',      # 寄存器视图：地址文字
     'reg_dim': '#999999',        # 寄存器视图：未读到的占位
@@ -792,6 +792,11 @@ def set_dark_mode(app, dark: bool) -> None:
         app = QApplication.instance()
     if app is not None:
         app.setStyleSheet(_build_app_sheet())
+        try:
+            from shared.table_style import install_table_standard_filter
+            install_table_standard_filter(app)
+        except Exception:
+            logging.getLogger(__name__).exception('安装全局表格规范失败')
     _refresh_themed()
 
 

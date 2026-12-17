@@ -34,6 +34,8 @@ class LiveCanCollector:
 
     def start(self, channel: int, baudrate) -> bool:
         self.stop()
+        with self._lock:
+            self._frames.clear()
         self.last_error = ""
         self.channel = channel
         self.baudrate = baudrate
@@ -58,8 +60,9 @@ class LiveCanCollector:
             adapter = results.get(channel)
             if adapter is None:
                 self.last_error = (
-                    f"通道{channel}初始化失败：请确认 ZLG 已连接、驱动可用，"
+                    f"通道{channel}初始化失败：请确认 CAN 盒已连接、驱动可用，"
                     f"且未被 CANTest/报警测试等程序占用"
+                    f"（换过盒子请看程序目录下的 can_driver.json）"
                 )
                 logger.error(self.last_error)
                 try:

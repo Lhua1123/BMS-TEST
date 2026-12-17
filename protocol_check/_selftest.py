@@ -5,7 +5,7 @@ import os
 import sys
 import traceback
 
-ROOT = r"D:\01.Lwq\01.Lwq\BMS测试\BMS测试-整合版"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 

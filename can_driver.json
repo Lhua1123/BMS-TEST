@@ -1,0 +1,24 @@
+{
+  "_说明": "首次运行自动生成。改完重启程序生效；删掉此文件则回到内置默认。",
+  "profiles": [
+    {
+      "name": "周立功 USBCAN-II",
+      "device_types": [
+        4,
+        3
+      ],
+      "usb_probe": "none",
+      "max_batch_frames": 16
+    },
+    {
+      "name": "创芯 CANalyst-II（顶配 CAN 分析仪）",
+      "dll": "bundled",
+      "device_types": [
+        4
+      ],
+      "usb_probe": "find2",
+      "max_batch_frames": 16,
+      "note": "驱动库随 exe 打包；要换成厂家目录里那份，把 dll 改成绝对路径"
+    }
+  ]
+}
