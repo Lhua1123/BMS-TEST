@@ -316,6 +316,7 @@ class CanSettingsDialog(_BaseCanDialog):
         root.addLayout(self._make_footer("保存后立即生效并记住，下次启动沿用。"))
 
         # 界面全部建好后再接信号，避免初始化过程中回调访问未创建的控件
+        self.btn_save.clicked.connect(self._on_save)
         self.cmb_device.currentIndexChanged.connect(self._refresh_device_hint)
         self.cmb_flash.currentIndexChanged.connect(self._refresh_flash_preview)
         for combo in self._baud_combos.values():
