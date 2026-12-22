@@ -64,7 +64,7 @@ class CanParserTab(QWidget):
         layout.addWidget(grp_dbc)
 
         # CAN 解析（合并 ID + 数据）
-        grp_parse = QGroupBox("CAN 解析 — 输入 CAN ID 和数据进行解码")
+        grp_parse = QGroupBox("CAN 解析")
         gp = QVBoxLayout(grp_parse)
 
         # 第一行：CAN ID

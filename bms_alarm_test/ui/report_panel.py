@@ -182,10 +182,6 @@ class ReportPanel(QWidget):
         root.addWidget(table_group, 1)
         QTimer.singleShot(0, self._resize_report_columns)
 
-        hint = QLabel("提示：双击行或点击「查看详情」可打开完整报告明细")
-        themed_qss(hint, lambda: f"color: {COLORS['text_dim']}; font-size: 11px; padding: 0 2px;")
-        root.addWidget(hint, 0)
-
     @staticmethod
     def _make_filter_label(text: str) -> QLabel:
         label = QLabel(text)

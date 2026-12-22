@@ -249,11 +249,6 @@ class StartupSplash(QWidget):
             f" border-radius: 4px; }}"
         )
         layout.addWidget(self._bar)
-
-        hint = QLabel("首次启动需准备各功能页，完成后自动进入主界面")
-        hint.setStyleSheet(
-            f"color: {COLORS['text_dim']}; font-size: 11px; background: transparent;")
-        layout.addWidget(hint)
         layout.addStretch(1)
 
         self._center_on_screen()
@@ -478,16 +473,12 @@ class MainWindow(QMainWindow):
         # 右上角：CAN 统一设置 + 主题切换（设置按钮在主题按钮左侧）
         self.can_settings_btn = QPushButton(" CAN 设置")
         self.can_settings_btn.setCursor(Qt.PointingHandCursor)
-        self.can_settings_btn.setToolTip(
-            "CAN 统一设置：设备类型、各通道波特率、固件刷写通道（报警测试与固件刷写共用）"
-        )
         self.can_settings_btn.setIconSize(QSize(15, 15))
         self.can_settings_btn.clicked.connect(self._open_can_settings)
         themed_qss(self.can_settings_btn, _corner_btn_qss)
 
         self.theme_btn = QPushButton()
         self.theme_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_btn.setToolTip("切换浅色 / 深色界面")
         self.theme_btn.clicked.connect(self._toggle_theme)
         themed_qss(self.theme_btn, _corner_btn_qss)
         self._refresh_theme_button()

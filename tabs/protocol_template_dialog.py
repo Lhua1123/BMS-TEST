@@ -107,11 +107,6 @@ class ProtocolTemplateDialog(QDialog):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        hint = QLabel("改完点右下「应用」才生效；「取消」放弃本次修改。导入 DBC/Excel 会替换当前模板。")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
-
         root.addLayout(self._build_file_row())
 
         v_split = QSplitter(Qt.Vertical)
@@ -128,10 +123,8 @@ class ProtocolTemplateDialog(QDialog):
         bottom.setSpacing(6)
         bottom.addStretch(1)
         b_cancel = btn("取消", btn_neutral)
-        b_cancel.setToolTip("放弃本次修改，关闭窗口")
         b_cancel.clicked.connect(self.reject)
         b_apply = btn("应用", btn_primary)
-        b_apply.setToolTip("把编辑结果写回主界面，用于后续核对")
         b_apply.clicked.connect(self.accept)
         bottom.addWidget(b_cancel)
         bottom.addWidget(b_apply)
@@ -145,7 +138,6 @@ class ProtocolTemplateDialog(QDialog):
         b_xlsx = btn("导入 Excel", btn_neutral)
         b_xlsx.clicked.connect(self._on_import_template_excel)
         b_save = btn("保存 Excel", btn_success)
-        b_save.setToolTip("把当前模板另存为 .xlsx，下次可直接导入")
         b_save.clicked.connect(self._on_save_excel)
         row.addWidget(b_dbc)
         row.addWidget(b_xlsx)
@@ -617,12 +609,8 @@ class ProtocolTemplateDialog(QDialog):
             self,
             "DBC 已导入",
             f"{os.path.basename(path)}\n\n{note_txt}\n\n"
-            "已在上方生成可编辑列表：\n"
-            "· 默认 ID 已映射为总线 ID（可改）\n"
-            "· 「必须出现」默认=否；缺失会给警告，勾成「是」则判异常\n"
-            "· 实报若未命中任何协议模板报文，会单独报错\n"
-            "· 选中报文后可在下方增删信号\n"
-            "· 完成后点「应用」写回主界面",
+            "「必须出现」默认=否（勾「是」则缺失判异常）\n"
+            "实报未命中模板报文单独报错",
         )
 
     def _on_import_template_excel(self):

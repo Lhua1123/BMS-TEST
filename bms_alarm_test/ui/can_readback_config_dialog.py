@@ -105,8 +105,7 @@ class CanReadbackConfigDialog(QWidget):
         self.setFont(QFont("Microsoft YaHei", UI_FONT_PT))
 
         tip = QLabel(
-            "说明：验证器优先按本表的 CAN ID + 位定义回读；信号名与 DBC 一致时也可走 DBC 解码。\n"
-            "新增/改协议时改这里即可，不必改软件代码。{idx} 可用于簇序号占位。"
+            "优先按本表 CAN ID + 位定义回读；信号名与 DBC 一致时可走 DBC 解码。{idx} = 簇序号占位。"
         )
         tip.setWordWrap(True)
         tip.setFont(QFont("Microsoft YaHei", UI_FONT_PT))

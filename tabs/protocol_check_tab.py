@@ -187,7 +187,7 @@ class ProtocolCheckTab(QWidget):
         self._result = None
         self._stale_reason = reason
         if hasattr(self, "lbl_stats"):
-            self.lbl_stats.setText(reason or "尚未核对 — 从左侧 ①②③ 走完即可")
+            self.lbl_stats.setText(reason or "尚未核对")
         if hasattr(self, "txt_issues"):
             self.txt_issues.clear()
         if hasattr(self, "lbl_right_status"):
@@ -320,7 +320,7 @@ class ProtocolCheckTab(QWidget):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
 
-        self.lbl_stats = QLabel("尚未核对 — 从左侧 ①②③ 走完即可")
+        self.lbl_stats = QLabel("尚未核对")
         self.lbl_stats.setFont(FONT_BODY_BOLD)
         self.lbl_stats.setWordWrap(True)
         themed_qss(self.lbl_stats, lambda: (
@@ -332,7 +332,6 @@ class ProtocolCheckTab(QWidget):
         self.txt_issues = QTextEdit()
         self.txt_issues.setReadOnly(True)
         self.txt_issues.setFont(FONT_MONO)
-        self.txt_issues.setPlaceholderText("点上方「开始核对」，此处列出异常与警告")
         lay.addWidget(self.txt_issues, 1)
 
         detail_grp = self._build_detail_drawer()

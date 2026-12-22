@@ -366,7 +366,6 @@ class FlashTab(QWidget):
                 self._settings.on_config_changed(self._on_can_settings_changed)
             except Exception:
                 logger.exception("注册 CAN 设置变更监听失败")
-        self._append_log("INFO", "固件刷写页已就绪，请先连接 CAN 并选择 S19 文件")
 
     # ---------------- 界面 ----------------
 
@@ -441,9 +440,7 @@ class FlashTab(QWidget):
         self.spin_id.setRange(1, 255)
         self.spin_id.setValue(1)
         self.spin_id.setToolTip(
-            "一级板固定为 244（0xF4）：它的地址 0x7F4 / 0x6F4 等于二级板公式里的 "
-            "0x700+0xF4 / 0x600+0xF4，不能自定义。\n"
-            "二级板 1–255，三级板 0–255；开启工厂模式后强制为 0。"
+            "一级板固定 244（0xF4），不可改；二级 1–255，三级 0–255；工厂模式强制 0"
         )
         self.spin_id.valueChanged.connect(self._refresh_ids)
 
@@ -563,8 +560,7 @@ class FlashTab(QWidget):
         self.spin_retry.setSuffix(" 次")
         self.spin_retry.setMaximumWidth(90)
         self.spin_retry.setToolTip(
-            "单条请求（含每个 36 数据块）失败后自动重发的次数。\n"
-            "只对通信超时和控制器“忙”重试；会话/密钥这类错误不重试，直接报错。"
+            "通信超时 / 控制器忙时自动重发；会话、密钥错误不重试"
         )
         tools.addWidget(self.btn_help)
         tools.addWidget(self.chk_trace)
@@ -607,7 +603,6 @@ class FlashTab(QWidget):
         self.txt_log.setReadOnly(True)
         self.txt_log.setMaximumBlockCount(5000)
         self.txt_log.setFont(QFont("Consolas", 9))
-        self.txt_log.setPlaceholderText("刷写日志会显示在这里…")
         lay.addWidget(self.txt_log, 1)
         return group
 

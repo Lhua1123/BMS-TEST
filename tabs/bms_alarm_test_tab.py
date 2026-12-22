@@ -296,7 +296,6 @@ class BmsAlarmTestTab(QWidget):
         ))
         self.btn_config.setCursor(Qt.PointingHandCursor)
         self.btn_config.setMinimumHeight(34)
-        self.btn_config.setToolTip("分配对内 / 对外通道角色（波特率在右上角「CAN 设置」中统一调整）")
         self.btn_config.clicked.connect(self._on_config_clicked)
         bar.addWidget(self.btn_config)
 

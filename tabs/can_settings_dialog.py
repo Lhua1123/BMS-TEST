@@ -305,15 +305,10 @@ class CanSettingsDialog(_BaseCanDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
-        intro = QLabel("报警测试与固件刷写共用这一套 CAN 硬件参数，在这里改一次，两边同时生效。")
-        intro.setObjectName("intro")
-        intro.setWordWrap(True)
-        root.addWidget(intro)
-
         root.addWidget(self._build_device_group())
         root.addWidget(self._build_channels_group())
         root.addWidget(self._build_flash_group())
-        root.addLayout(self._make_footer("保存后立即生效并记住，下次启动沿用。"))
+        root.addLayout(self._make_footer(""))
 
         # 界面全部建好后再接信号，避免初始化过程中回调访问未创建的控件
         self.btn_save.clicked.connect(self._on_save)
@@ -355,11 +350,6 @@ class CanSettingsDialog(_BaseCanDialog):
 
         for channel in (1, 2):
             lay.addWidget(self._build_channel_row(channel))
-
-        hint = QLabel("波特率按物理通道保存；报警测试的「对内 / 对外」通道在报警测试页的「CAN 配置」里分配。")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
         return group
 
     def _build_channel_row(self, channel: int) -> QFrame:
@@ -489,7 +479,7 @@ class CanSettingsDialog(_BaseCanDialog):
         combo = self._baud_combos.get(channel)
         baud = combo.currentText() if combo is not None else "?"
         self.lbl_flash_preview.setText(
-            f"固件刷写页点击连接时使用：{name} · CH{channel} · {baud}"
+            f"刷写连接：{name} · CH{channel} · {baud}"
         )
 
     def _on_save(self):
@@ -536,14 +526,6 @@ class CanChannelRoleDialog(_BaseCanDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
-        intro = QLabel(
-            "报警测试需要两个物理通道：对内发送故障注入，对外接收 BMS 响应。\n"
-            "选定其中一个，另一个会自动分配为相反角色。"
-        )
-        intro.setObjectName("intro")
-        intro.setWordWrap(True)
-        root.addWidget(intro)
-
         root.addWidget(self._build_role_card(
             "inner", "对内通道", "故障注入 · 报文发送"
         ))
@@ -556,12 +538,7 @@ class CanChannelRoleDialog(_BaseCanDialog):
         self.lbl_summary.setAlignment(Qt.AlignCenter)
         root.addWidget(self.lbl_summary)
 
-        hint = QLabel("波特率已统一到主窗口右上角「CAN 设置」中调整，这里只分配通道角色。")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
-
-        root.addLayout(self._make_footer("保存后立即生效；若已连接会自动按新通道重连。", "保存"))
+        root.addLayout(self._make_footer("", "保存"))
         self.btn_save.clicked.connect(self._on_save)
 
     def _build_role_card(self, key: str, title: str, subtitle: str) -> QFrame:

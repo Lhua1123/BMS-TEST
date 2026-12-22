@@ -103,10 +103,9 @@ class FaultVerifyConfigDialog(QWidget):
         self.setFont(QFont("Microsoft YaHei", UI_FONT_PT))
 
         tip = QLabel(
-            "说明：这里配置每个故障码验证时的期望值与回读信号（覆盖内置表）。\n"
-            "「额外回读」JSON 形如: "
-            '[{"name":"自定义","channel_role":"inner","signal_name":"XXX","message_name":"","expected":1}]。'
-            " 启用=否 时测试列表会跳过该故障。改完点「保存并应用」。"
+            "「额外回读」JSON："
+            '[{"name":"自定义","channel_role":"inner","signal_name":"XXX","message_name":"","expected":1}]；'
+            "启用=否 时跳过该故障"
         )
         tip.setWordWrap(True)
         tip.setFont(QFont("Microsoft YaHei", UI_FONT_PT))

@@ -170,21 +170,13 @@ class VerifyConfigDialog(QDialog):
         layout.setSpacing(6)
         self.setStyleSheet(unify_table_qss())
 
-        hint = QLabel(
-            "左侧页签切换：① 信号怎么读（CAN ID/位/系数，可 DBC 导入）；"
-            "② 每个故障码期望什么值、是否额外回读。改完在对应页点「保存」。"
-        )
-        hint.setWordWrap(True)
-        hint.setFont(QFont("Microsoft YaHei", UNIFY_UI_PT))
-        layout.addWidget(hint)
-
         self.tabs = QTabWidget()
         self.tabs.setFont(QFont("Microsoft YaHei", UNIFY_UI_PT))
         self.tabs.setDocumentMode(False)
         self.readback_panel = CanReadbackConfigDialog(self, embedded=True)
         self.fault_panel = FaultVerifyConfigDialog(self, fault_mapping=fault_mapping, embedded=True)
-        self.tabs.addTab(self.readback_panel, "① 信号回读协议")
-        self.tabs.addTab(self.fault_panel, "② 故障期望值")
+        self.tabs.addTab(self.readback_panel, "信号回读协议")
+        self.tabs.addTab(self.fault_panel, "故障期望值")
         # 页签标题完整显示：不省略、可滚动，宽度按文字撑开
         try:
             self.tabs.tabBar().setExpanding(True)

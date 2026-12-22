@@ -537,7 +537,6 @@ class BmsMonitorTab(QWidget):
         self.refresh_port_btn.setMinimumHeight(30)
         # 全局按钮内边距较大（20px），这里收紧成与输入框相近的紧凑宽度
         themed_qss(self.refresh_port_btn, lambda: "QPushButton { padding: 6px 12px; min-height: 26px; }")
-        self.refresh_port_btn.setToolTip("重新扫描串口（插上 485 接收器后点此刷新，无需重启软件）")
         self.refresh_port_btn.clicked.connect(self._refresh_ports)
         com_row.addWidget(self.refresh_port_btn)
         conn_layout.addLayout(com_row)

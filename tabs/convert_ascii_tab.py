@@ -76,8 +76,7 @@ class ConvertAsciiTab(QWidget):
         self.txt_input = QTextEdit()
         self.txt_input.setMaximumHeight(160)
         self.txt_input.setPlaceholderText(
-            "输入需要转换的数据…\n"
-            "支持格式：41 42 43, 0x41 0x42, 01000001, Hello, 65 66 67"
+            "41 42 43 · 0x41 0x42 · 01000001 · Hello · 65 66 67"
         )
         self.txt_input.setAcceptRichText(False)
         themed_qss(self.txt_input, lambda: f"""
