@@ -23,6 +23,7 @@ class ConfigKeys:
     OUTER_CHANNEL = "outer_channel"
     CAN_DEVICE_PROFILE = "can_device_profile"
     FLASH_CHANNEL = "flash_channel"
+    FLASH_LAST_DIR = "flash_last_dir"
 
     # ========== BMS地址配置 ==========
     NBCMU_ADDRESS = "nbcmu_address"

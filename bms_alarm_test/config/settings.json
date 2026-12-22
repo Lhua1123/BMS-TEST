@@ -2,7 +2,7 @@
   "channel1_params": {
     "channel": 1,
     "enabled": true,
-    "baud_rate": 250000,
+    "baud_rate": 500000,
     "description": "通道0（CAN盒物理通道0）"
   },
   "channel2_params": {
@@ -34,5 +34,8 @@
   "max_clear_retries": 3,
   "test_timeout_sec": 30.0,
   "inner_channel": 2,
-  "outer_channel": 1
+  "outer_channel": 1,
+  "can_device_profile": "",
+  "flash_channel": 1,
+  "flash_last_dir": "D:/SVN/BCMUs19/HD10/11.9_SBCMU"
 }

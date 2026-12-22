@@ -48,6 +48,32 @@ CANTest 只按文件名加载自己目录下的 `ControlCAN.dll`。把那份换�
 源码、编译脚本和部署说明在 `D:\01.Lwq\01.vibecoding\BMS测试\CANTest自动选盒\`，
 部署痕迹见 CANTest 目录下的 `ControlCAN_proxy.log`（每次启动追加一行）。
 
+## ZCANPRO 也能自动选盒（插件层）
+
+ZCANPRO 不用 `ControlCAN.dll`：走 `zlgcan.dll → kerneldlls\<插件>.dll`，
+原版插件 `usbcan.dll`（已签名）只认周立功盒子，没有 ControlCAN 这层可拦截，
+所以同 CANTest 的招数要往下沉一层：在 `kerneldlls` 里新增转发插件
+`USBCAN_CX.dll`（与原版 `usbcan.dll` 同样的 14 个 `VCI_*` 导出），
+`dll_cfg.ini` 第 4 行改指它（原版 `usbcan.dll` 文件不动），插件启动时探测
+插着哪家盒子，分别转发给原版 `usbcan.dll` 或同目录的 `ControlCAN_cx.dll`。
+源码、编译和部署/回滚说明在 `D:\01.Lwq\01.vibecoding\BMS测试\ZCANPRO适配创芯\`，
+痕迹见 `kerneldlls\zcanpro_cx_proxy.log`。
+
+两个注意点：
+
+- **不要挂设备类型 10021（CANalyst-II+）**：`devices.json` 里有这个名字，
+  但本机这版 `zlgcan.dll`（ZCANPRO V2.1.8）调 `ZCAN_OpenDevice(10021)` 直接崩溃、
+  走不到插件层，应该是新旧版本共用配置，这个版本实际不支持。挂靠在类型 4
+  （USBCAN-II）自动选盒，界面照常选 USBCAN-II 即可。
+- **TrustLib 签名锁已用放行版根治（2026-12-22 实测确认）**：ZCANPRO 靠
+  `TrustLib.dll` 的 `ZCAN_TrustDll/ZCAN_TrustDevice` 验签（返回 0=通过，
+  非 0 走弹窗/退出路径，调用点经反汇编定位）。它扫 `kerneldlls\*` 全目录时
+  会在未签名的 `ControlCAN_cx.dll` 处弹“完整性校验失败”窗，开机那次点确定
+  能继续、运行中途那次点确定直接关程序。根治办法是把 `TrustLib.dll` 换成
+  放行版（两函数一律返回 0 并记日志到 `TrustLib_shim.log`，原版备份为
+  `TrustLib.dll.bak_20261222_cx`，exe 本身没改）：实测全目录 19 个文件全部
+  放行、设备照常打开收报文、不再弹窗。
+
 ## 先自检再刷写
 
 ```

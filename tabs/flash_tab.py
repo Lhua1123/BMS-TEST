@@ -338,7 +338,16 @@ class FlashTab(QWidget):
         except Exception:
             logger.exception("读取全局设置失败")
         self._image: Optional[FirmwareImage] = None
-        self._last_dir = os.path.expanduser("~")
+        _saved_dir = ""
+        if self._settings is not None:
+            try:
+                _saved_dir = self._settings.get_flash_last_dir() or ""
+            except Exception:
+                logger.exception("读取上次固件目录失败")
+        self._last_dir = (
+            _saved_dir if _saved_dir and os.path.isdir(_saved_dir)
+            else os.path.expanduser("~")
+        )
         self._worker: Optional[FlashWorker] = None
         self._started_at = 0.0
         self._last_ok: Optional[bool] = None
@@ -990,6 +999,11 @@ class FlashTab(QWidget):
 
         self._image = image
         self._last_dir = os.path.dirname(path)
+        if self._settings is not None and self._last_dir:
+            try:
+                self._settings.set_flash_last_dir(self._last_dir)
+            except Exception:
+                logger.exception("保存固件目录失败")
         self.edit_file.setText(path)
         self.edit_file.setToolTip(path)
 

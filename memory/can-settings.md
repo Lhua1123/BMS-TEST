@@ -8,6 +8,7 @@
   - `can_device_profile`：`can_driver.json` 里的档案名；空串 = 自动识别（按顺序尝试全部档案）
   - `channel1_params.baud_rate` / `channel2_params.baud_rate`：各物理通道波特率
   - `flash_channel`：固件刷写使用 CH1 / CH2
+  - `flash_last_dir`：上次选固件的目录（文件对话框初始路径，跨重启记忆）；用 `set_flash_last_dir()` 只落盘、**不发** `_notify_changed()`——发通知会让已连接的固件页误以为 CAN 设置变了而断开连接。目录不存在时回退用户主目录。
   - `inner_channel` / `outer_channel`：报警测试的对内 / 对外角色（仍在报警页「CAN 配置」里分配）
 - 批量写入用 `Settings.update_can_settings(profile, {ch: baud}, flash_channel)`：一次落盘、只发一次 `_notify_changed()`，各页面在回调里各自联动。
 - 打包后 `settings.json` 必须落在 exe 同目录（`get_app_dir()`）；源码运行为 `bms_alarm_test/config/settings.json`。

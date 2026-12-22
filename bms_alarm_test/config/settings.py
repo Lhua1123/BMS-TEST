@@ -225,6 +225,7 @@ class Settings:
         # 统一 CAN 设置：设备类型（can_driver.json 档案名，空=自动识别）与固件刷写通道
         self._can_device_profile = ""
         self._flash_channel = 1
+        self._flash_last_dir = ""
 
         self._bms_address = BMSAddressConfig(
             nbcmu_address=BMSAddressConstants.DEFAULT_NBCMU_ADDRESS,
@@ -444,6 +445,9 @@ class Settings:
             flash_channel = data.get(ConfigKeys.FLASH_CHANNEL)
             if flash_channel in (1, 2):
                 self._flash_channel = int(flash_channel)
+            flash_last_dir = data.get(ConfigKeys.FLASH_LAST_DIR)
+            if isinstance(flash_last_dir, str):
+                self._flash_last_dir = flash_last_dir.strip()
 
             # 最后统一处理：旧配置/项目搬迁后残留的失效绝对路径，自动纠正并回写。
             # 必须放在所有配置项读入之后，否则回写会用默认值覆盖尚未加载的项。
@@ -484,6 +488,7 @@ class Settings:
                 ConfigKeys.OUTER_CHANNEL: self._outer_channel,
                 ConfigKeys.CAN_DEVICE_PROFILE: self._can_device_profile,
                 ConfigKeys.FLASH_CHANNEL: self._flash_channel,
+                ConfigKeys.FLASH_LAST_DIR: self._flash_last_dir,
             }
 
             with open(self.config_path, 'w', encoding='utf-8') as f:
@@ -572,6 +577,18 @@ class Settings:
     def get_flash_channel(self) -> int:
         """固件刷写使用的物理通道（1 或 2）"""
         return self._flash_channel
+
+    def get_flash_last_dir(self) -> str:
+        """上次选固件时所在目录（空串表示从未选过）"""
+        return self._flash_last_dir
+
+    def set_flash_last_dir(self, path: str) -> bool:
+        """记住固件选择目录并落盘；只影响文件对话框，不通知 CAN 设置变更"""
+        new_dir = str(path or "").strip()
+        if new_dir == self._flash_last_dir:
+            return True
+        self._flash_last_dir = new_dir
+        return self.save()
 
     def update_can_settings(self, device_profile: Optional[str] = None,
                             baud_rates: Optional[Dict[int, BaudRate]] = None,

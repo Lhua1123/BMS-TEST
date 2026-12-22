@@ -99,7 +99,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Windows 用户可直接双击 `run.bat`。
+Windows 用户可直接双击 `run.bat` 静默启动（图形界面无终端窗口）；想完全不闪窗可双击 `run_silent.vbs`。启动报错时改用 `run_debug.bat` 查看控制台输出，日常运行日志见 `logs/bms_test.log`。
 
 ## 项目结构
 
@@ -107,7 +107,9 @@ Windows 用户可直接双击 `run.bat`。
 BMS测试-整合版/
 ├── main.py                         # 入口，主窗口与 Tab 管理
 ├── requirements.txt                # 依赖列表
-├── run.bat                         # Windows 快捷启动
+├── run.bat                         # Windows 快捷启动（静默，无终端窗口）
+├── run_silent.vbs                  # 完全无窗口启动（双击此文件日常使用）
+├── run_debug.bat                   # 带控制台启动（调试启动失败时用）
 ├── protocol_user_config.json       # 用户协议配置（L2/L3 分离存储）
 │
 ├── shared/                         # 共享基础模块
