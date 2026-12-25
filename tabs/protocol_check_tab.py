@@ -33,6 +33,7 @@ from protocol_check.log_parser import load_log_file
 from protocol_check.models import CanFrame, CheckResult, TemplateBook
 from protocol_check.zlg_live import LiveCanCollector
 from shared.style import COLORS, on_theme_changed, themed_qss
+from shared.ui_pump import pump_ui
 from shared.table_style import fit_header_widths
 from tabs.protocol_check_ui import (
     FONT_BODY,
@@ -206,7 +207,9 @@ class ProtocolCheckTab(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(6)
         root.addWidget(self._build_flow_bar(), 0)
+        pump_ui()
         root.addWidget(self._build_result_panel(), 1)
+        pump_ui()
 
     def _build_flow_bar(self) -> QWidget:
         wrap = QWidget()
@@ -338,6 +341,7 @@ class ProtocolCheckTab(QWidget):
         detail_grp.setMinimumWidth(420)
         splitter.addWidget(result_grp)
         splitter.addWidget(detail_grp)
+        pump_ui()
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 7)
         splitter.setSizes([560, 780])

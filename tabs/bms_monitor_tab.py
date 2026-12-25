@@ -33,6 +33,7 @@ from shared.constants import (
     REFRESH_INTERVAL_MS
 )
 from shared.utils import get_protocol_config_read_path
+from shared.ui_pump import pump_ui
 
 logger = logging.getLogger(__name__)
 
@@ -482,9 +483,11 @@ class BmsMonitorTab(QWidget):
         left_panel = self._create_left_panel()
         left_panel.setFixedWidth(380)
         splitter.addWidget(left_panel)
+        pump_ui()
 
         right_panel = self._create_right_panel()
         splitter.addWidget(right_panel)
+        pump_ui()
 
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -878,6 +881,7 @@ class BmsMonitorTab(QWidget):
 
             tab_layout.addWidget(table)
             self.notebook.addTab(tab, tab_name)
+            pump_ui()
 
     def _create_right_panel(self):
         panel = QWidget()

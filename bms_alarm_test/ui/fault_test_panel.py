@@ -13,6 +13,7 @@ import threading
 import time
 
 from shared.style import COLORS, FONTS, themed_qss, on_theme_changed
+from shared.ui_pump import pump_ui
 from bms_alarm_test.ui.panel_style import (
     table_qss,
     compact_qss,
@@ -130,25 +131,30 @@ class FaultTestPanel(QWidget):
         left.setSpacing(6)
         config_group = self.create_config_group()
         left.addWidget(config_group, 0)
+        pump_ui()
         fault_group = self.create_fault_list_group()
         left.addWidget(fault_group, 1)
+        pump_ui()
 
         left_container = QWidget()
         left_container.setLayout(left)
         left_container.setMinimumWidth(420)
         root.addWidget(left_container, 2)
+        pump_ui()
 
         # 右侧：控制 + 测试详情（控制区不再横向堆叠进度条，避免挤占左侧）
         right = QVBoxLayout()
         right.setSpacing(6)
         control_group = self.create_control_group()
         right.addWidget(control_group, 0)
+        pump_ui()
         detail_group = self.create_detail_group()
         right.addWidget(detail_group, 1)
 
         right_container = QWidget()
         right_container.setLayout(right)
         root.addWidget(right_container, 3)
+        pump_ui()
 
     def create_config_group(self) -> QGroupBox:
         """创建测试配置区域（两行紧凑排布）"""
@@ -609,6 +615,9 @@ class FaultTestPanel(QWidget):
                     lambda _, f=fault: self._on_clear_single(f),
                 ),
             )
+            # 逐行建控件较重，分片让出事件循环，避免整页建成时界面长时间不响应
+            if (i + 1) % 16 == 0:
+                pump_ui()
 
         self._resize_fault_columns()
 

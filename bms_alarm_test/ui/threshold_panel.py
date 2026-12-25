@@ -18,6 +18,7 @@ from PyQt5.QtCore import Qt, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor
 
 from shared.style import COLORS, FONTS, themed_qss, on_theme_changed
+from shared.ui_pump import pump_ui
 from bms_alarm_test.ui.panel_style import (
     compact_qss, table_qss, LeftAlignDelegate, RowButton,
     btn_primary, btn_warning, btn_success, btn_danger, btn_neutral,
@@ -122,20 +123,24 @@ class ThresholdTestPanel(QWidget):
         left = QVBoxLayout()
         left.setSpacing(6)
         left.addWidget(self.create_config_group(), 0)
+        pump_ui()
         left.addWidget(self.create_pid_list_group(), 1)
         left_c = QWidget()
         left_c.setLayout(left)
         left_c.setMinimumWidth(460)
         root.addWidget(left_c, 2)
+        pump_ui()
 
         # 右：控制 + 详情（控制区竖向：按钮→进度条→状态横排）
         right = QVBoxLayout()
         right.setSpacing(6)
         right.addWidget(self.create_control_group(), 0)
+        pump_ui()
         right.addWidget(self.create_detail_group(), 1)
         right_c = QWidget()
         right_c.setLayout(right)
         root.addWidget(right_c, 3)
+        pump_ui()
 
     def create_config_group(self) -> QGroupBox:
         from PyQt5.QtWidgets import QSizePolicy
@@ -568,6 +573,9 @@ class ThresholdTestPanel(QWidget):
             table.setCellWidget(i, 7, cell_clr)
             self._oper_buttons[key] = [cell_set.button, cell_clr.button]
             self._row_index[key] = i
+            # 逐行建控件较重，分片让出事件循环，避免整页建成时界面长时间不响应
+            if (i + 1) % 16 == 0:
+                pump_ui()
 
         self.filter_pid_list()
         self.log_message(f"已加载 PID 等级行: {len(rows)}（默认全不选）")

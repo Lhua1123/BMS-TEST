@@ -16,6 +16,8 @@ from PyQt5.QtGui import QFont, QIcon, QPainter, QColor, QRadialGradient
 
 from shared.style import COLORS, themed_qss, on_theme_changed
 from shared.utils import get_db_path
+from shared.startup_preload import get_preloaded
+from shared.ui_pump import pump_ui
 from bms_alarm_test.can.device_arbiter import (
     acquire as acquire_device,
     busy_owner,
@@ -199,9 +201,12 @@ class BmsAlarmTestTab(QWidget):
             # 与 CANManager 共用同一份全局配置，避免 UI 修改不生效
             self._settings = get_global_settings()
             set_global_settings(self._settings)
-            dbc_loader = DBCLoader()
-            dbc_loader.load_inner_dbc(self._settings.get_inner_dbc_path())
-            dbc_loader.load_outer_dbc(self._settings.get_outer_dbc_path())
+            # 后台已解析好的 DBC 直接用；没有（独立使用/后台任务失败）就同步解析兜底
+            dbc_loader = get_preloaded("dbc")
+            if dbc_loader is None:
+                dbc_loader = DBCLoader()
+                dbc_loader.load_inner_dbc(self._settings.get_inner_dbc_path())
+                dbc_loader.load_outer_dbc(self._settings.get_outer_dbc_path())
             self._can_manager = CANManager(dbc_loader)
             self._fault_mapping = FaultMapping()
 
@@ -232,6 +237,7 @@ class BmsAlarmTestTab(QWidget):
         # 顶部：左侧页面导航 + 右侧 CAN 控制与状态灯
         header = self._create_header_bar()
         root.addWidget(header)
+        pump_ui()
 
         # 内容区
         self.stack = QStackedWidget()
@@ -353,17 +359,21 @@ class BmsAlarmTestTab(QWidget):
             if self._test_logger:
                 self.fault_panel.set_test_logger(self._test_logger)
             self.stack.addWidget(self.fault_panel)
+            pump_ui()
 
-            # 阈值测试
-            self.pid_table = PIDTable()
-            pid_path = None
-            if self._settings:
-                try:
-                    pid_path = self._settings.get_pid_excel_path()
-                except Exception:
-                    pid_path = None
-            if pid_path:
-                self.pid_table.load_from_excel(pid_path)
+            # 阈值测试：PID 表优先取后台解析结果（不可用再同步解析兜底）
+            self.pid_table = get_preloaded("pid")
+            if self.pid_table is None:
+                self.pid_table = PIDTable()
+                pid_path = None
+                if self._settings:
+                    try:
+                        pid_path = self._settings.get_pid_excel_path()
+                    except Exception:
+                        pid_path = None
+                if pid_path:
+                    self.pid_table.load_from_excel(pid_path)
+            pump_ui()
             self.threshold_panel = ThresholdTestPanel(pid_table=self.pid_table)
             if self._can_manager and self._fault_mapping:
                 from bms_alarm_test.engine.threshold_engine import ThresholdTestEngine
@@ -372,10 +382,12 @@ class BmsAlarmTestTab(QWidget):
             if self._test_logger:
                 self.threshold_panel.set_test_logger(self._test_logger)
             self.stack.addWidget(self.threshold_panel)
+            pump_ui()
 
             # 测试报告
             self.report_panel = ReportPanel(test_logger=self._test_logger)
             self.stack.addWidget(self.report_panel)
+            pump_ui()
             self.fault_panel.test_completed.connect(lambda _results: self.report_panel.refresh_report())
             self.threshold_panel.test_completed.connect(lambda _results: self.report_panel.refresh_report())
 

@@ -3,13 +3,15 @@ BMS测试工具整合版
 统一界面，各功能页独立：某页出错只显示该页的错误占位，不影响其它页。
 
 启动策略（本文件的核心约定）：
-    主窗口出现之前，所有功能页一次性建完（QWidget 必须在 GUI 线程创建），
-    主界面在全部页面就绪后才由 main() 显示。因此进入主界面后，任意页签都是
-    现成页面，切换不需要任何等待——页签上不再有"未就绪禁止点击"的门槛。
+    主窗口出现之前只同步建轻量页（进制转换 / 报文解析 / 固件刷写）。
+    重页（协议核对 / BMS监控 / 报警测试）依赖 Excel、DBC 解析：启动时只放
+    加载占位，主窗口立刻显示；后台线程完成解析后，再在 GUI 线程分片构建
+    （shared/ui_pump.py 在片与片之间让事件循环转一圈），随后整页替换占位。
+    进入主界面后即可操作，重页在后台陆续就绪；切到已就绪的页签零等待。
 
-    等待期间屏幕上有 StartupSplash 显示进度。这一条不是装饰：建页是几秒钟的
-    纯 GUI 线程工作，若这段时间屏幕上什么都没有，用户会以为软件没启动、
-    进而 Ctrl+C 强杀（一中断就起不来），所以可见的进度反馈是必须的。
+    等待期间屏幕上有 StartupSplash 显示进度。这一条不是装饰：建轻量页也是
+    几百毫秒的纯 GUI 线程工作，若这段时间屏幕上什么都没有，用户会以为软件
+    没启动、进而 Ctrl+C 强杀（一中断就起不来），所以可见的进度反馈是必须的。
 """
 
 import sys
@@ -137,6 +139,8 @@ from shared.style import (
 from shared.titlebar import apply_titlebar
 from shared.constants import LOG_RETENTION_DAYS, LOG_MAX_SIZE_MB, CLEANUP_INTERVAL_HOURS
 from shared.log_cleanup import run_cleanup
+from shared.startup_preload import start_preload_tasks
+from shared.ui_pump import cooperative_ui, BuildAborted
 
 
 def _app_icon_path() -> str:
@@ -185,6 +189,17 @@ TAB_SPECS = [
     ("flash", "固件刷写", _make_tab_flash),
 ]
 
+# 延迟建页：这些页启动时只放加载占位，等列出的后台任务就绪后再分片构建
+# （任务名见 shared/startup_preload.py）。其余轻量页启动时同步建完。
+DEFERRED_TAB_TASKS = {
+    "protocol": ("excel",),
+    "monitor": ("protocol",),
+    "alarm": ("dbc", "pid"),
+}
+
+# 延迟建页检查后台任务是否就绪的间隔（毫秒）
+PRELOAD_POLL_MS = 40
+
 # 预热相邻两页之间的间隔（毫秒）：给事件循环一个让位点，让用户操作不被连成一串
 WARM_STEP_MS = 30
 
@@ -195,10 +210,10 @@ STAGE_BUILD = "正在准备功能页"
 class StartupSplash(QWidget):
     """启动进度窗：主界面出现之前唯一可见的窗口。
 
-    为什么必须有它：主界面要等所有功能页建完才显示（这样进来就能切页签、不用等），
-    而建页是几秒钟的纯 GUI 线程工作。这期间如果屏幕上什么都没有，用户看到的是
-    "双击了没反应"，很容易 Ctrl+C 强杀（一中断就起不来）。所以先立一个轻量进度窗，
-    把"正在做什么、还剩几页"直接显示出来。
+    为什么必须有它：轻量页同步建出来也是几百毫秒的纯 GUI 线程工作，
+    而建页期间事件循环不转。这期间如果屏幕上什么都没有，用户看到的是
+    "双击了没反应"，很容易 Ctrl+C 强杀（一中断就起不来）。所以先立一个
+    轻量进度窗，把"正在做什么、还剩几页"直接显示出来。
 
     刻意做成无边框 + 置顶 + 无按钮：它只是个进度指示，不需要也不应该被操作。
     """
@@ -366,13 +381,39 @@ class StartupErrorWindow(QMainWindow):
         layout.addWidget(detail, 1)
 
 
+class TabLoadingPlaceholder(QWidget):
+    """延迟建页的加载占位：后台解析尚未完成时先显示，建好后整页替换"""
+
+    def __init__(self, tab_name: str, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(10)
+        layout.addStretch(1)
+
+        title = QLabel(f"「{tab_name}」正在准备中…")
+        title.setAlignment(Qt.AlignCenter)
+        themed_qss(title, lambda: (
+            f"color: {COLORS.get('accent', '#2563eb')}; font-weight: bold; font-size: 16px;"
+        ))
+        layout.addWidget(title)
+
+        hint = QLabel("后台正在解析数据，完成后会自动显示本页，期间可先使用其它功能页。")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setWordWrap(True)
+        themed_qss(hint, lambda: f"color: {COLORS.get('text_dim', '#6b7280')}; font-size: 13px;")
+        layout.addWidget(hint)
+
+        layout.addStretch(1)
+
+
 class TabHost(QWidget):
     """
     页签宿主：页签位置固定，只替换内部内容。
     避免 removeTab/insertTab，切换已加载页时不会额外闪烁/卡顿。
 
-    启动阶段内容一次装好（成功=真实页面，失败=错误占位），此后本页不再变化，
-    所以这里只有"装上内容"这一种状态迁移，没有加载中/世代的中间态。
+    内容有三种：加载占位（等后台解析）、真实功能页（loaded=True）、
+    错误占位（失败可重试，loaded=False）。
     """
 
     def __init__(self, key: str, title: str, parent=None):
@@ -386,7 +427,7 @@ class TabHost(QWidget):
         self._layout.setSpacing(0)
 
     def _clear(self):
-        """移除当前内容（错误占位或上一次的真实页），交给 deleteLater 回收"""
+        """移除当前内容（加载占位/错误占位或上一次的真实页），交给 deleteLater 回收"""
         if self.content is not None:
             self._layout.removeWidget(self.content)
             self.content.setParent(None)
@@ -399,6 +440,13 @@ class TabHost(QWidget):
         self.content = widget
         self._layout.addWidget(widget)
         self.loaded = True
+
+    def set_loading(self, widget: QWidget):
+        """装入加载占位（不算 loaded；占位不算清理对象）"""
+        self._clear()
+        self.content = widget
+        self._layout.addWidget(widget)
+        self.loaded = False
 
     def set_error(self, widget: QWidget):
         """装入错误占位（不算 loaded，便于重试与清理判断）"""
@@ -455,13 +503,14 @@ def _gear_pixmap(color: str, size: int = 16) -> QPixmap:
 class MainWindow(QMainWindow):
     """主窗口。
 
-    构造期间同步建完所有功能页；窗口的显示由 main() 在所有页就绪后统一触发，
-    因此 __init__ 里刻意不调用 show()——"没建好就不要出现主界面"。
+    构造期间只同步建轻量页，重页（见 DEFERRED_TAB_TASKS）先放加载占位；
+    窗口显示后由 start_deferred_builds() 轮询后台解析任务，就绪一页建一页。
     """
 
-    def __init__(self, progress_cb=None):
+    def __init__(self, progress_cb=None, preload=None):
         super().__init__()
         self._progress_cb = progress_cb
+        self._preload = preload
         self.setWindowTitle("BMS测试工具整合版")
         self.setMinimumSize(1200, 900)
 
@@ -501,14 +550,21 @@ class MainWindow(QMainWindow):
 
         # 每个功能页一个常驻 TabHost。页签顺序一次排定，之后不再增删，
         # 切换页签就是纯 QStackedWidget 换页，接近原生速度。
-        for key, title, _factory in TAB_SPECS:
+        self._deferred_specs = []
+        self._pending_deferred = set()
+        self._building_deferred = False
+        self._closing = False
+        for key, title, factory in TAB_SPECS:
             host = TabHost(key, title)
             self.tab_widget.addTab(host, title)
             self._hosts[key] = host
+            if key in DEFERRED_TAB_TASKS:
+                host.set_loading(TabLoadingPlaceholder(title))
+                self._deferred_specs.append((key, title, factory))
+                self._pending_deferred.add(key)
 
-        # 启动阶段一次性把所有页建完（QWidget 必须在 GUI 线程创建）。
-        # 这一步发生在主窗口显示之前，是"进来就能切页签"的前提。
-        self._build_all_tabs()
+        # 启动阶段先同步建轻量页；重页等后台解析完成后再建（QWidget 必须在 GUI 线程创建）
+        self._build_startup_tabs()
 
         self.cleanup_timer = QTimer(self)
         self.cleanup_timer.timeout.connect(self._scheduled_cleanup)
@@ -519,9 +575,15 @@ class MainWindow(QMainWindow):
         self._diag_hb_timer.timeout.connect(_diag_beat)
         self._diag_hb_timer.start(1000)
 
+        # 延迟建页：轮询后台解析任务是否就绪
+        self._preload_poll = QTimer(self)
+        self._preload_poll.setInterval(PRELOAD_POLL_MS)
+        self._preload_poll.timeout.connect(self._poll_deferred_tabs)
+
         # 预热：主窗口显示之后由 start_warmup() 触发，见该方法说明
         self._warm_queue = []
         self._warm_t0 = 0.0
+        self._warm_announced = False
         self._warm_timer = QTimer(self)
         self._warm_timer.setSingleShot(True)
         self._warm_timer.timeout.connect(self._warm_one)
@@ -565,7 +627,7 @@ class MainWindow(QMainWindow):
         apply_titlebar(self, dark)
 
     # ------------------------------------------------------------------
-    # 建页：启动阶段同步建完
+    # 建页：启动阶段同步建轻量页，重页后台解析就绪后分片建
     # ------------------------------------------------------------------
 
     def _report_progress(self, done: int, total: int, text: str):
@@ -575,21 +637,27 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-    def _build_all_tabs(self):
-        """启动阶段把 TAB_SPECS 里所有页建完。
+    def _build_startup_tabs(self):
+        """启动阶段同步建轻量页；重页只放了加载占位，稍后由后台任务驱动构建。
 
         串行建页是刻意的：QWidget 只能在 GUI 线程创建，并行无从谈起；
         页与页之间的让位点由 StartupSplash.set_progress 里的 processEvents 提供。
         """
-        total = len(TAB_SPECS)
+        light_specs = [
+            (key, title, factory)
+            for key, title, factory in TAB_SPECS
+            if key not in DEFERRED_TAB_TASKS
+        ]
+        total = len(light_specs)
         self._report_progress(0, total, STAGE_BUILD)
         t0 = time.monotonic()
-        for done, (key, title, factory) in enumerate(TAB_SPECS):
+        for done, (key, title, factory) in enumerate(light_specs):
             self._report_progress(done, total, f"{STAGE_BUILD}：{title}")
             self._build_one(key, title, factory)
             self._report_progress(done + 1, total, f"{STAGE_BUILD}：{title}")
         _progress(
-            f"功能页已全部就绪 {total}/{total}，耗时 {time.monotonic() - t0:.1f}s"
+            f"启动功能页已就绪 {total}/{total}，耗时 {time.monotonic() - t0:.1f}s；"
+            f"其余 {len(self._deferred_specs)} 页后台就绪后加载"
         )
 
     def _build_one(self, key: str, title: str, factory):
@@ -613,13 +681,102 @@ class MainWindow(QMainWindow):
         host.set_content(widget)
         logging.info(f"标签页加载成功: {key}")
 
+    # ---- 延迟建页（后台解析就绪后分片构建） ----
+
+    def start_deferred_builds(self):
+        """主窗口显示后调用：轮询后台解析任务，就绪一页建一页"""
+        if not self._deferred_specs or self._closing:
+            return
+        self._preload_poll.start()
+        self._poll_deferred_tabs()
+
+    def _preload_ready_for(self, key: str) -> bool:
+        """该页依赖的后台任务是否全部结束（未传 preload 时直接视为就绪）"""
+        tasks = DEFERRED_TAB_TASKS.get(key, ())
+        if not tasks or self._preload is None:
+            return True
+        return all(self._preload[name].ready() for name in tasks)
+
+    def _poll_deferred_tabs(self):
+        """定时检查：找到第一个后台数据就绪的待建页，只建这一页（一 tick 一页）"""
+        if self._closing or self._building_deferred:
+            return
+        for key, title, factory in self._deferred_specs:
+            if key not in self._pending_deferred:
+                continue
+            if not self._preload_ready_for(key):
+                continue
+            self._pending_deferred.discard(key)
+            self._build_deferred_tab(key, title, factory)
+            return
+        if not self._pending_deferred:
+            self._preload_poll.stop()
+
+    def _build_deferred_tab(self, key: str, title: str, factory):
+        """在 GUI 线程构建一个延迟页；泵事件循环时用户可操作界面、也可关闭窗口"""
+        host = self._hosts.get(key)
+        if host is None or self._closing:
+            return
+        t0 = time.monotonic()
+        logging.info(f"开始后台建页: {key}")
+        self._building_deferred = True
+        try:
+            try:
+                with cooperative_ui(should_abort=lambda: self._closing):
+                    widget = factory()
+                if widget is None:
+                    raise RuntimeError("工厂返回空页面")
+            except BuildAborted:
+                logging.info(f"后台建页中止（窗口关闭）: {key}")
+                return
+            except Exception:
+                err = traceback.format_exc()
+                host.set_error(TabErrorPlaceholder(
+                    title, err, on_retry=lambda: self._retry_tab(key)))
+                logging.error(f"标签页创建失败: {key}\n{err}")
+                return
+            host.set_content(widget)
+            logging.info(
+                f"标签页加载成功: {key}（后台建页，耗时 {time.monotonic() - t0:.2f}s）")
+            self._enqueue_warmup(key)
+        finally:
+            self._building_deferred = False
+
+    def _enqueue_warmup(self, key: str):
+        """延迟建好的页若不是当前页，补进预热队列（错过 start_warmup 的页）"""
+        idx = None
+        for i in range(self.tab_widget.count()):
+            if self._key_of_index(i) == key:
+                idx = i
+                break
+        if idx is None or idx == self.tab_widget.currentIndex():
+            return
+        host = self._hosts.get(key)
+        if host is None or not host.loaded or host.content is None:
+            return
+        if not self._warm_timer.isActive():
+            self._warm_t0 = time.monotonic()
+        if idx not in self._warm_queue:
+            self._warm_queue.append(idx)
+        if not self._warm_timer.isActive():
+            self._warm_timer.start(WARM_STEP_MS)
+
     def _retry_tab(self, key):
-        """错误占位板上的「重新加载本页」：同步重建这一页"""
+        """错误占位板上的「重新加载本页」：轻量页同步重建，重页转回延迟建页流程"""
         spec = self._tab_specs.get(key)
         if spec is None:
             return
         title, factory = spec
         logging.info(f"重新加载标签页: {title} ({key})")
+        if key in DEFERRED_TAB_TASKS:
+            host = self._hosts.get(key)
+            if host is None:
+                return
+            host.set_loading(TabLoadingPlaceholder(title))
+            self._pending_deferred.add(key)
+            self._preload_poll.start()
+            self._poll_deferred_tabs()
+            return
         self._build_one(key, title, factory)
 
     # ------------------------------------------------------------------
@@ -627,11 +784,12 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def start_warmup(self):
-        """主窗口已显示、所有页已建好 → 把非当前页离屏画一遍。
+        """主窗口已显示 → 把当前已建好的非当前页离屏画一遍。
 
         为什么非做不可：QWidget 建好只是"对象在内存里"。从没 show 过的控件，
         第一次切过去要付一次性的 layout + paint（实测监控/报警/协议各 ~100ms）。
         这里在用户进来后的头一两百毫秒里把这份开销先付掉，之后切换就是纯换页。
+        启动时还没建好的重页由 _enqueue_warmup 在建成后补入队列。
 
         刻意**不动 currentIndex**：早先的写法是「切过去 → 让事件循环画一帧 →
         切回来」，收益一样但页签会自己翻页，用户看到软件启动后自动逐页跳，
@@ -655,11 +813,15 @@ class MainWindow(QMainWindow):
     def _warm_one(self):
         """预热的一拍：把队首那一页离屏画一遍，然后让事件循环转一圈再画下一页"""
         if not self._warm_queue:
-            _progress(f"界面预热完成，耗时 {time.monotonic() - self._warm_t0:.1f}s")
             return
         idx = self._warm_queue.pop(0)
         self._warm_paint(idx)
-        self._warm_timer.start(WARM_STEP_MS)
+        if self._warm_queue:
+            self._warm_timer.start(WARM_STEP_MS)
+        elif not self._warm_announced:
+            # 只报第一批（主窗口显示后）的完成时间；延迟建好的页补预热不再重复刷日志
+            self._warm_announced = True
+            _progress(f"界面预热完成，耗时 {time.monotonic() - self._warm_t0:.1f}s")
 
     def _warm_paint(self, idx: int):
         """把 idx 这一页按「它将来真实显示时的尺寸」离屏画一遍，付掉首次 layout+paint。
@@ -724,6 +886,9 @@ class MainWindow(QMainWindow):
                         return
                 except Exception as e:
                     logging.warning(f"关闭前检查失败: {e}")
+        # 所有页都允许关闭后才置位：被 can_close 取消关闭时不能中止正在进行的建页
+        self._closing = True
+        self._preload_poll.stop()
         for key, tab in self._iter_loaded_tabs():
             try:
                 if key == "monitor" and hasattr(tab, "comm"):
@@ -778,7 +943,11 @@ def main():
     except Exception as e:
         logging.warning(f"CAN 驱动配置初始化失败（不影响启动）: {e}")
 
-    # 先立进度窗：主界面要等所有功能页建完才显示，这段等待必须有可见反馈
+    # 后台先解析 DBC / PID Excel / 协议 Excel：界面不用等它们，解析结果留给对应页取用
+    _progress("后台解析 DBC / Excel...")
+    preload_tasks = start_preload_tasks()
+
+    # 先立进度窗：轻量页同步建完前必须有可见反馈
     splash = StartupSplash()
     if os.path.exists(icon_path):
         splash.setWindowIcon(QIcon(icon_path))
@@ -787,7 +956,7 @@ def main():
 
     _progress("创建主窗口并准备功能页...")
     try:
-        window = MainWindow(progress_cb=splash.set_progress)
+        window = MainWindow(progress_cb=splash.set_progress, preload=preload_tasks)
     except Exception:
         err = traceback.format_exc()
         logging.error(f"主窗口创建失败:\n{err}")
@@ -797,7 +966,7 @@ def main():
     if os.path.exists(icon_path):
         window.setWindowIcon(QIcon(icon_path))
 
-    # 所有功能页已就绪，此时才让主界面出现
+    # 轻量页已就绪、重页已有加载占位，此时即可让主界面出现
     _progress("显示主窗口...")
     try:
         window.showMaximized()
@@ -810,9 +979,10 @@ def main():
     app.processEvents()
     splash.close()
 
-    # 主界面已可见：页签全部现成，切换不再等；预热只是把各页首帧绘制提前付掉
+    # 主界面已可见：预热轻量页首帧；重页待后台解析就绪后陆续构建
     if isinstance(window, MainWindow):
         QTimer.singleShot(0, window.start_warmup)
+        QTimer.singleShot(0, window.start_deferred_builds)
 
     _diag_mark_ready()
 
